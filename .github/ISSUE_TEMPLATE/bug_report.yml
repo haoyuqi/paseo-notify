@@ -1,0 +1,56 @@
+name: Bug report
+description: Report a reproducible bug in Paseo Notify
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please verify that this issue belongs to `Paseo Notify` rather than Paseo itself (`getpaseo/paseo`).
+  - type: textarea
+    id: problem-actual
+    attributes:
+      label: Problem and actual behavior
+      description: Describe what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps to reproduce the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: State what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Provide daemon OS, Paseo version, plugin version or commit SHA, and client platform.
+      placeholder: |
+        Daemon OS:
+        Paseo version:
+        Plugin version or commit:
+        Client platform:
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized logs or diagnostics
+      description: Optional logs or console errors. Strip credentials, personal paths, event contents, and attachment data.
+    validations:
+      required: false
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I confirmed no credentials or private event data are included above.
+          required: true

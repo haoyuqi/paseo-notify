@@ -1,0 +1,20 @@
+# Dependencies and build outputs
+node_modules/
+dist/
+coverage/
+*.tgz
+
+# Local credentials and runtime data
+.env
+.env.*
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sock
+.local/
+
+# Temporary files, logs, and OS metadata
+tmp/
+*.log
+.DS_Store
+Thumbs.db

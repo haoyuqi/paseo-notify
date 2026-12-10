@@ -1,0 +1,24 @@
+name: Feature request
+description: Propose an improvement for Paseo Notify
+title: "[Feature] "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: Describe the use case and what is missing.
+    validations:
+      required: true
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: Expected behavior
+      description: Describe the workflow from event submission to notification or follow-up.
+    validations:
+      required: true
+  - type: textarea
+    id: data
+    attributes:
+      label: Data and recipients
+      description: Describe any changes to who receives alerts or can access event details.
