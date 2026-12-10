@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Node 22 checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run check
+      - name: Unit tests
+        run: npm test
+      - name: End-to-end tests
+        run: npm run test:e2e
+
+  paseo-integration:
+    name: Paseo integration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm ci
+      - name: Run against isolated Paseo daemon
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PASEO_HOME="$(mktemp -d /tmp/paseo-notify-ci.XXXXXX)"
+          export PASEO_NOTIFY_TEST_HOME="$PASEO_HOME"
+          cleanup() {
+            npm exec --yes --package @getpaseo/cli@0.20.3 -- paseo daemon stop --home "$PASEO_HOME" >/dev/null 2>&1 || true
+            rm -rf -- "$PASEO_HOME"
+          }
+          trap cleanup EXIT
+
+          paseo() {
+            npm exec --yes --package @getpaseo/cli@0.20.3 -- paseo "$@"
+          }
+
+          paseo daemon config set daemon.listen 127.0.0.1:16767 --home "$PASEO_HOME"
+          paseo daemon config set daemon.relay.enabled false --home "$PASEO_HOME"
+          paseo daemon config set pluginsEnabled true --home "$PASEO_HOME"
+
+          export PASEO_NOTIFY_FIXTURE_TOKEN="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')"
+          node --input-type=module <<'NODE'
+          import { mkdirSync, writeFileSync } from "node:fs";
+          import { join } from "node:path";
+          const home = process.env.PASEO_NOTIFY_TEST_HOME;
+          const directory = join(home, "paseo-notify");
+          mkdirSync(directory, { recursive: true, mode: 0o700 });
+          writeFileSync(join(directory, "config.json"), JSON.stringify({
+            socketPath: join(directory, "submit.sock"),
+            tokens: { fixture: process.env.PASEO_NOTIFY_FIXTURE_TOKEN },
+          }), { mode: 0o600 });
+          NODE
+          unset PASEO_NOTIFY_FIXTURE_TOKEN
+
+          paseo daemon start --home "$PASEO_HOME"
+          paseo plugin install "$GITHUB_WORKSPACE" --home "$PASEO_HOME"
+          PASEO_NOTIFY_TEST_HOME="$PASEO_HOME" npm run test:daemon
+
+  ci-result:
+    name: CI result
+    if: always()
+    needs: [checks, paseo-integration]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify required checks passed
+        env:
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          PASEO_INTEGRATION_RESULT: ${{ needs.paseo-integration.result }}
+        run: |
+          if [ "$CHECKS_RESULT" != "success" ] || [ "$PASEO_INTEGRATION_RESULT" != "success" ]; then
+            echo "One or more required checks failed."
+            exit 1
+          fi
