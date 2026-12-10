@@ -1,0 +1,27 @@
+{
+  "name": "paseo-notify",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "test:e2e": "node --test test/*.e2e.ts",
+    "test:daemon": "node --test test/live-daemon.integration.mjs"
+  },
+  "dependencies": {
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@getpaseo/client": "0.20.3",
+    "@getpaseo/plugin": "0.20.3",
+    "@types/node": "^22",
+    "@types/react": "~19.2.0",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "typescript": "^5.9.3"
+  }
+}

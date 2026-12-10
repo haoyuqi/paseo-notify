@@ -1,0 +1,7 @@
+{
+  "id": "paseo-notify",
+  "name": "Paseo Notify",
+  "requirements": {
+    "paseo": ">=0.20.3"
+  }
+}
