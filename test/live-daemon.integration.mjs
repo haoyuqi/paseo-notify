@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { request } from "node:http";
@@ -6,7 +8,7 @@ import { resolve, join } from "node:path";
 import { test } from "node:test";
 import { createHostClient } from "@getpaseo/client/node";
 
-test("the configured local Paseo daemon accepts text and returns authenticated attachment bytes", { timeout: 20_000 }, async () => {
+test("the isolated Paseo daemon accepts text, returns attachments, and restores state after restart", { timeout: 90_000 }, async () => {
   const home = resolve(process.env.PASEO_NOTIFY_TEST_HOME ?? ".local/paseo-test");
   const directory = join(home, "paseo-notify");
   const { tokens, socketPath = join(directory, "submit.sock") } = JSON.parse(readFileSync(join(directory, "config.json"), "utf8"));
@@ -49,12 +51,14 @@ test("the configured local Paseo daemon accepts text and returns authenticated a
   assert.equal(typeof eventId, "string");
   assert.equal((await call("POST", path, sample)).body.id, eventId);
 
-  const client = createHostClient(process.env.PASEO_NOTIFY_TEST_ENDPOINT ?? "127.0.0.1:16767", {
+  const connectClient = () => createHostClient(process.env.PASEO_NOTIFY_TEST_ENDPOINT ?? "127.0.0.1:16767", {
     clientId: readFileSync(join(home, "cli-client-id"), "utf8").trim(),
     clientType: "cli",
     localCredential: () => readFileSync(join(home, "local-credential"), "utf8").trim(),
     connectTimeoutMs: 5_000,
   });
+  const client = connectClient();
+  let previousStatus;
   try {
     await client.connect();
     const id = { eventId };
@@ -66,6 +70,7 @@ test("the configured local Paseo daemon accepts text and returns authenticated a
     const status = await call("GET", `${path}/${eventId}`);
     assert.equal(status.body.status, "opened");
     assert.ok(status.body.acceptedAt && status.body.openedAt);
+    previousStatus = status.body;
 
     const png = Buffer.from("89504e470d0a1a0a0000000d494844520000000100000001", "hex");
     const pdf = Buffer.concat([Buffer.from("%PDF-1.0\n"), Buffer.alloc(60_000, 32)]);
@@ -105,5 +110,21 @@ test("the configured local Paseo daemon accepts text and returns authenticated a
     }
   } finally {
     await client.close();
+  }
+
+  const command = process.env.CI === "true" ? "npm" : "paseo";
+  const prefix = command === "npm" ? ["exec", "--yes", "--package", "@getpaseo/cli@0.20.3", "--", "paseo"] : [];
+  await promisify(execFile)(command, [...prefix, "daemon", "restart", "--home", home, "--timeout", "45"], { timeout: 60_000 });
+
+  const reconnected = connectClient();
+  try {
+    await reconnected.connect();
+    assert.deepEqual((await call("GET", `${path}/${eventId}`)).body, previousStatus);
+    assert.deepEqual((await call("POST", path, sample)).body, previousStatus);
+    const detail = await reconnected.invokePluginRpc("paseo-notify", "event.detail", { eventId });
+    assert.equal(detail.body, sample.body);
+    assert.equal(detail.status, "opened");
+  } finally {
+    await reconnected.close();
   }
 });
