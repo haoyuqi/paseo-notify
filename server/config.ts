@@ -15,8 +15,16 @@ const configSchema = z.strictObject({
 
 export type NotifyConfig = z.output<typeof configSchema>;
 
+export function requirePrivateDirectory(directory: string): void {
+  const stat = lstatSync(directory);
+  if (!stat.isDirectory() || (stat.mode & 0o077) !== 0 || stat.uid !== process.getuid?.()) {
+    throw new Error("Paseo Notify requires an owner-only state directory");
+  }
+}
+
 export function loadConfig(directory: string): NotifyConfig {
   try {
+    requirePrivateDirectory(directory);
     const path = join(directory, "config.json");
     const stat = lstatSync(path);
     if (!stat.isFile() || (stat.mode & 0o077) !== 0 || stat.uid !== process.getuid?.()) {

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, openSync, closeSync, readSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { PluginNotifications } from "@getpaseo/plugin/server";
-import type { NotifyConfig } from "./config.ts";
+import { requirePrivateDirectory, type NotifyConfig } from "./config.ts";
 import { createConversations } from "./conversations.ts";
 import { createDelivery } from "./delivery.ts";
 import { decodeAttachment, eventInputSchema } from "./event-input.ts";
@@ -20,8 +20,10 @@ function status(event: StoredEvent) {
 }
 
 export async function startRuntime(directory: string, config: NotifyConfig, notifications: PluginNotifications) {
+  requirePrivateDirectory(directory);
   const attachmentDirectory = join(directory, "attachments");
   mkdirSync(attachmentDirectory, { recursive: true, mode: 0o700 });
+  requirePrivateDirectory(attachmentDirectory);
   const store = new EventStore(join(directory, "events.sqlite"));
   const conversations = createConversations();
   const delivery = createDelivery(notifications, (id) => {
