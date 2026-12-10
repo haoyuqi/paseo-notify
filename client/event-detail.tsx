@@ -10,7 +10,7 @@ import {
   eventDetailRpc,
   startConversationRpc,
 } from "../shared/rpc";
-import { nextAttachmentOffset } from "./notification-routing";
+import { getNotificationTapAction, nextAttachmentOffset } from "./notification-routing";
 
 type EventDetail = RpcOutput<typeof eventDetailRpc>;
 type Attachment = EventDetail["attachments"][number];
@@ -129,7 +129,11 @@ export function EventDetailScreen({ theme, layout, params, navigation }: PluginS
     setLoading(true);
     setError(null);
     void getDetail({ eventId: params.eventId ?? "" }).then(
-      (result) => { if (active) setDetail(result); },
+      (result) => {
+        if (!active) return;
+        setDetail(result);
+        setConfirming(getNotificationTapAction(result).kind === "confirm-conversation");
+      },
       () => { if (active) setError("This notification could not be opened. Check your connection and try again."); },
     ).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
@@ -168,6 +172,18 @@ export function EventDetailScreen({ theme, layout, params, navigation }: PluginS
     <ScrollView style={styles.screen} contentContainerStyle={{ paddingBottom: 32 }}>
       {loading ? <Text style={styles.text}>Loading notification…</Text> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: "#a32626", marginBottom: 10 }}>{error}</Text> : null}
+      {confirming && visibleDetail && !visibleDetail.conversationId ? (
+        <View accessibilityRole="alert" style={{ marginTop: 18, padding: 16, borderRadius: 12, backgroundColor: theme.colors.surface1 }}>
+          <Text style={{ ...styles.text, fontSize: 17, fontWeight: "700" }}>Start an Agent conversation?</Text>
+          <Text style={{ ...styles.text, marginTop: 8 }}>The event details will be shared with the selected model provider.</Text>
+          <Pressable accessibilityRole="button" style={styles.button} onPress={() => void confirmStart()}>
+            <Text style={styles.buttonText}>Confirm and start</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" style={styles.secondaryButton} onPress={() => setConfirming(false)}>
+            <Text style={{ ...styles.text, textAlign: "center" }}>Cancel</Text>
+          </Pressable>
+        </View>
+      ) : null}
       {visibleDetail ? (
         <>
           <Text style={{ ...styles.text, fontSize: 24, fontWeight: "700", marginBottom: 8 }}>{visibleDetail.title}</Text>
@@ -193,7 +209,7 @@ export function EventDetailScreen({ theme, layout, params, navigation }: PluginS
             >
               <Text style={styles.buttonText}>Open conversation</Text>
             </Pressable>
-          ) : params.confirmConversation === "true" ? (
+          ) : !confirming && getNotificationTapAction(visibleDetail).kind === "confirm-conversation" ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Start conversation"
@@ -205,18 +221,6 @@ export function EventDetailScreen({ theme, layout, params, navigation }: PluginS
             </Pressable>
           ) : null}
         </>
-      ) : null}
-      {confirming && visibleDetail && !visibleDetail.conversationId ? (
-        <View accessibilityRole="alert" style={{ marginTop: 18, padding: 16, borderRadius: 12, backgroundColor: theme.colors.surface1 }}>
-          <Text style={{ ...styles.text, fontSize: 17, fontWeight: "700" }}>Start an Agent conversation?</Text>
-          <Text style={{ ...styles.text, marginTop: 8 }}>The event details will be shared with the selected model provider.</Text>
-          <Pressable accessibilityRole="button" style={styles.button} onPress={() => void confirmStart()}>
-            <Text style={styles.buttonText}>Confirm and start</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" style={styles.secondaryButton} onPress={() => setConfirming(false)}>
-            <Text style={{ ...styles.text, textAlign: "center" }}>Cancel</Text>
-          </Pressable>
-        </View>
       ) : null}
     </ScrollView>
   );

@@ -30,10 +30,7 @@ export default function contribute(client: PluginClientContext) {
 
     client.openScreen({
       screenId: "event-detail",
-      params: {
-        eventId,
-        confirmConversation: action.kind === "confirm-conversation" ? "true" : "false",
-      },
+      params: { eventId },
     });
   });
 

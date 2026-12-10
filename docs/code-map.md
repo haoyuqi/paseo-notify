@@ -8,7 +8,7 @@
 - `shared/rpc.ts` is the client/server wire contract.
 - `test/` contains Node test runner fixtures. CI publishes the aggregate check `CI result`.
 
-The server reads `config.json` from the daemon home under `paseo-notify/`. Create that directory with mode `0700` and the config with mode `0600`. Use a separate config for each daemon.
+The server reads `config.json` from the daemon home under `paseo-notify/`. Create that directory with mode `0700` and the config with mode `0600`. The plugin rejects group-accessible state and attachment directories. Use a separate config for each daemon.
 
 | Config key | Description |
 | --- | --- |
