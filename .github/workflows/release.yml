@@ -1,0 +1,135 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional existing vX.Y.Z tag to preview. Defaults to the selected main commit.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release tag
+    if: >-
+      github.repository == 'haoyuqi/paseo-notify' &&
+      ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      sha: ${{ steps.tag.outputs.sha }}
+    steps:
+      - name: Verify that the source repository is public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: test "$(gh api "repos/$GH_REPO" --jq .visibility)" = public
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check release automation
+        run: node --test .github/scripts/release-notes.test.mjs
+
+      - name: Verify version and main ancestry
+        id: tag
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+          RELEASE_EXPECTED_SHA: ${{ (github.event_name == 'push' || inputs.tag == '') && github.sha || '' }}
+          RELEASE_PREVIEW_MAIN: ${{ github.event_name == 'workflow_dispatch' && inputs.tag == '' }}
+        run: node .github/scripts/release-notes.mjs validate "$RELEASE_TAG"
+
+  checks:
+    name: Release acceptance
+    needs: validate
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
+  notes:
+    name: Generate release notes
+    needs: [validate, checks]
+    if: >-
+      !cancelled() && needs.validate.result == 'success' &&
+      (github.event_name == 'workflow_dispatch' || needs.checks.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Generate bilingual notes or use Git changes
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          RELEASE_EXPECTED_SHA: ${{ needs.validate.outputs.sha }}
+          RELEASE_PREVIEW_MAIN: ${{ github.event_name == 'workflow_dispatch' && inputs.tag == '' }}
+          RELEASE_NOTES_BASE_URL: ${{ secrets.RELEASE_NOTES_BASE_URL }}
+          RELEASE_NOTES_TOKEN: ${{ secrets.RELEASE_NOTES_TOKEN }}
+          RELEASE_NOTES_MODEL: ${{ secrets.RELEASE_NOTES_MODEL }}
+        run: node .github/scripts/release-notes.mjs generate "$RELEASE_TAG" release-notes.md
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  publish:
+    name: Create GitHub Release
+    needs: [validate, checks, notes]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+
+      - name: Publish for the verified tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          RELEASE_SHA: ${{ needs.validate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if existing=$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --jq .id 2>&1); then
+            echo "Release $RELEASE_TAG already exists."
+            exit 0
+          elif [[ "$existing" != *'(HTTP 404)' ]]; then
+            echo 'Could not verify whether the release already exists.' >&2
+            exit 1
+          fi
+          remote_sha=$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq .sha)
+          if [[ "$remote_sha" != "$RELEASE_SHA" ]]; then
+            echo 'The remote tag has moved since validation.' >&2
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes-file release-notes.md

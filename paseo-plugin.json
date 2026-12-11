@@ -1,6 +1,7 @@
 {
   "id": "paseo-notify",
   "name": "Paseo Notify",
+  "description": "Send custom notifications to paired Paseo clients.",
   "requirements": {
     "paseo": ">=0.20.3"
   }

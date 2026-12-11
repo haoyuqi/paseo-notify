@@ -4,6 +4,7 @@ set -euo pipefail
 PASEO_HOME="$(mktemp -d /tmp/paseo-notify-ci.XXXXXX)"
 export PASEO_NOTIFY_TEST_HOME="$PASEO_HOME"
 export PASEO_NOTIFY_TEST_CLI_VERSION="${PASEO_NOTIFY_TEST_CLI_VERSION:-0.20.3}"
+export PASEO_NOTIFY_TEST_ENDPOINT="${PASEO_NOTIFY_TEST_ENDPOINT:-127.0.0.1:16767}"
 cleanup() {
   paseo daemon stop --home "$PASEO_HOME" >/dev/null 2>&1 || true
   rm -rf -- "$PASEO_HOME"
@@ -15,7 +16,7 @@ paseo() {
 }
 
 paseo --version
-paseo daemon config set daemon.listen 127.0.0.1:16767 --home "$PASEO_HOME"
+paseo daemon config set daemon.listen "$PASEO_NOTIFY_TEST_ENDPOINT" --home "$PASEO_HOME"
 paseo daemon config set daemon.relay.enabled false --home "$PASEO_HOME"
 paseo daemon config set pluginsEnabled true --home "$PASEO_HOME"
 
@@ -33,6 +34,8 @@ writeFileSync(join(directory, "config.json"), JSON.stringify({
 NODE
 unset PASEO_NOTIFY_FIXTURE_TOKEN
 
+package_file="$(npm pack --loglevel=error --ignore-scripts --pack-destination "$PASEO_HOME")"
+tar -xzf "$PASEO_HOME/$package_file" -C "$PASEO_HOME"
 paseo daemon start --home "$PASEO_HOME" --timeout 60
-paseo plugin install "$PWD" --home "$PASEO_HOME"
+paseo plugin install "$PASEO_HOME/package" --home "$PASEO_HOME"
 PASEO_NOTIFY_TEST_HOME="$PASEO_HOME" npm run test:daemon

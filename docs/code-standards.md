@@ -13,3 +13,7 @@ Migrate legacy databases transactionally while preserving accepted and opened ti
 Retention deletes only rows with `accepted_at` past the configured cutoff. Keep failed and other unaccepted rows and their attachments until an explicit successful replay or operator cleanup.
 
 Confirm conversation creation in the client. Pass the event as context using the configured provider and workspace. Reuse an existing conversation across devices.
+
+Validate the full submission before the idempotency lookup. A valid replay keeps the original content and conversation options. Check configured project aliases, model permissions, and workspace availability before storing a conversation-mode event and again before creating its Agent.
+
+Run the unit and automated end-to-end suites for runtime changes. Use `bash test/run-isolated-daemon.sh` to exercise real Paseo notification and RPC behavior against a temporary daemon. Use paired clients for OS push and navigation acceptance.

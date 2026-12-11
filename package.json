@@ -2,18 +2,30 @@
   "name": "paseo-notify",
   "version": "0.1.0",
   "private": true,
+  "description": "Send custom notifications to paired Paseo clients.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/haoyuqi/paseo-notify.git"
+  },
+  "files": [
+    "paseo-plugin.json",
+    "index.client.tsx",
+    "index.server.ts",
+    "client/",
+    "server/",
+    "shared/",
+    "README.zh-CN.md"
+  ],
   "type": "module",
   "engines": {
     "node": ">=22.18"
   },
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "node --test test/*.test.ts",
+    "test": "node --test test/*.test.ts .github/scripts/*.test.mjs",
     "test:e2e": "node --test test/*.e2e.ts",
     "test:daemon": "node --test test/live-daemon.integration.mjs"
-  },
-  "dependencies": {
-    "zod": "^4.4.3"
   },
   "devDependencies": {
     "@getpaseo/client": "0.20.3",
@@ -22,6 +34,7 @@
     "@types/react": "~19.2.0",
     "react": "19.1.0",
     "react-native": "0.81.5",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
   }
 }

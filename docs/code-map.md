@@ -42,5 +42,6 @@ SQLite migrates legacy unaccepted rows to `failed`. Existing accepted and opened
 ## Verification
 
 - `npm run check`, `npm test`, and `npm run test:e2e` cover typing, unit behavior, and integrated plugin behavior with synthetic inputs.
-- `bash test/run-isolated-daemon.sh` installs the source checkout into a temporary daemon, disables relay, and runs `test/live-daemon.integration.mjs` on loopback port 16767. The port must be available. The runner defaults to Paseo 0.20.3. Set `PASEO_NOTIFY_TEST_CLI_VERSION` to test another CLI version. The integration test also accepts `PASEO_NOTIFY_TEST_ENDPOINT` when run against a separately configured daemon.
+- `bash test/run-isolated-daemon.sh` installs an unpacked `npm pack` artifact into a temporary daemon without the checkout's `node_modules`. It disables relay and runs `test/live-daemon.integration.mjs` on port 16767. Set `PASEO_NOTIFY_TEST_ENDPOINT` to use another loopback port or `PASEO_NOTIFY_TEST_CLI_VERSION` to test a CLI other than 0.20.3.
 - [CI](../.github/workflows/ci.yml) runs on PRs, pushes to `main`, and merge-group events, and is callable by other workflows. The aggregate check is `CI result`. [Daily full test](../.github/workflows/daily-full-test.yml) runs at 17:23 UTC or on demand and adds a check against the latest published Paseo CLI.
+- [Release guide](releasing.md) covers GitHub releases, the AI notes API, and npm distribution.
