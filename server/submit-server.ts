@@ -9,11 +9,13 @@ const GENERIC_ERROR = 'Request could not be completed';
 
 export class HttpError extends Error {
   readonly status: number;
+  readonly code?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.name = 'HttpError';
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -80,7 +82,8 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
 
 function respondError(response: ServerResponse, error: unknown): void {
   const status = error instanceof HttpError ? error.status : 500;
-  send(response, status, { error: GENERIC_ERROR });
+  const code = error instanceof HttpError ? error.code : undefined;
+  send(response, status, { error: GENERIC_ERROR, code });
 }
 
 async function isPrivateOwnedDirectory(path: string, uid: number): Promise<boolean> {

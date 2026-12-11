@@ -1,14 +1,22 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, openSync, closeSync, readSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { mkdirSync, openSync, closeSync, readSync, statSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { PluginNotifications } from "@getpaseo/plugin/server";
 import { requirePrivateDirectory, type NotifyConfig } from "./config.ts";
-import { createConversations } from "./conversations.ts";
+import { createConversations, resolveConversation } from "./conversations.ts";
 import { createDelivery } from "./delivery.ts";
 import { decodeAttachment, eventInputSchema } from "./event-input.ts";
 import { EventStore, type StoredEvent } from "./event-store.ts";
 import { sweepRetention } from "./retention.ts";
 import { HttpError, startSubmissionServer } from "./submit-server.ts";
+
+function isConversationDirectory(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+  } catch {
+    return false;
+  }
+}
 
 function status(event: StoredEvent) {
   return {
@@ -42,15 +50,24 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
       tokens: config.tokens,
       async submit(owner, input) {
         const parsed = eventInputSchema.safeParse(input);
-        if (!parsed.success) throw new HttpError(400, "Invalid notification");
+        if (!parsed.success) throw new HttpError(400, "Invalid notification", "invalid_notification");
         const event = parsed.data;
+        if (event.clickBehavior === "conversation") {
+          const target = resolveConversation(config, event.conversation ?? {});
+          if (!target || !isConversationDirectory(target.cwd)) {
+            throw new HttpError(400, "Invalid conversation options", "invalid_conversation_options");
+          }
+        } else if (event.conversation && Object.keys(event.conversation).length) {
+          throw new HttpError(400, "Invalid conversation options", "invalid_conversation_options");
+        }
+        const decoded = event.attachments.map((file) => ({ file, bytes: decodeAttachment(file) }));
+        if (decoded.some(({ bytes }) => !bytes)) throw new HttpError(400, "Invalid attachment", "invalid_attachment");
+
         const previous = store.getByKey(owner, event.eventKey);
         if (previous) {
           if (!previous.acceptedAt) await delivery.deliver(previous);
           return status(store.get(owner, previous.id) ?? previous);
         }
-        const decoded = event.attachments.map((file) => ({ file, bytes: decodeAttachment(file) }));
-        if (decoded.some(({ bytes }) => !bytes)) throw new HttpError(400, "Invalid attachment");
 
         const attachments = decoded.map(({ file, bytes }) => {
           if (!bytes) throw new Error("Missing attachment data");
@@ -76,6 +93,7 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
           occurredAt: event.occurredAt ?? new Date().toISOString(),
           sensitive: event.sensitive,
           clickBehavior: event.clickBehavior,
+          conversationOptions: event.conversation,
           attachments,
         });
         if (!saved.acceptedAt) await delivery.deliver(saved);

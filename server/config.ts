@@ -2,14 +2,26 @@ import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 
+export const conversationOptionId = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/);
+export const conversationProvider = z.string().max(256).regex(/^[^/\s]+\/[^\s]+$/);
+const conversationDirectory = z.string().refine(isAbsolute);
+
 const configSchema = z.strictObject({
   tokens: z.record(z.string().regex(/^[a-zA-Z0-9._-]{1,128}$/), z.string().regex(/^[A-Za-z0-9_-]{32,128}$/)),
   socketPath: z.string().refine(isAbsolute).optional(),
   retentionDays: z.number().int().min(1).max(365).optional(),
   conversation: z.strictObject({
-    cwd: z.string().refine(isAbsolute),
-    provider: z.string().regex(/^[^/\s]+\/[^\s]+$/),
+    cwd: conversationDirectory,
+    provider: conversationProvider,
     modeId: z.string().min(1).optional(),
+    thinkingOptionId: conversationOptionId.optional(),
+  }).optional(),
+  conversationOverrides: z.strictObject({
+    projects: z.record(conversationOptionId, conversationDirectory).optional(),
+    models: z.record(conversationProvider, z.strictObject({
+      modeIds: z.array(conversationOptionId).optional(),
+      thinkingOptionIds: z.array(conversationOptionId).optional(),
+    })).optional(),
   }).optional(),
 });
 

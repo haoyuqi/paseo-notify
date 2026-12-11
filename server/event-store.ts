@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import type { ConversationOverrides } from './event-input.ts';
 
 export type EventStatus = 'queued' | 'accepted' | 'opened';
 export type ClickBehavior = 'details' | 'conversation';
@@ -22,6 +23,7 @@ export interface NewEvent {
   sensitive?: boolean;
   clickBehavior?: ClickBehavior;
   attachments?: AttachmentMetadata[];
+  conversationOptions?: ConversationOverrides;
 }
 
 export interface StoredEvent {
@@ -41,6 +43,7 @@ export interface StoredEvent {
   sensitive: boolean;
   clickBehavior: ClickBehavior;
   attachments: AttachmentMetadata[];
+  conversationOptions: ConversationOverrides;
 }
 
 /** Durable, caller-scoped storage for submitted events and their lifecycle. */
@@ -70,6 +73,7 @@ export class EventStore {
         click_behavior TEXT NOT NULL DEFAULT 'details'
           CHECK (click_behavior IN ('details', 'conversation')),
         attachments TEXT NOT NULL DEFAULT '[]',
+        conversation_options TEXT NOT NULL DEFAULT '{}',
         UNIQUE (owner_id, idempotency_key)
       );
       CREATE INDEX IF NOT EXISTS events_owner_id_id ON events (owner_id, id);
@@ -77,6 +81,7 @@ export class EventStore {
     this.ensureColumn('sensitive', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('click_behavior', "TEXT NOT NULL DEFAULT 'details'");
     this.ensureColumn('attachments', "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn('conversation_options', "TEXT NOT NULL DEFAULT '{}'");
   }
 
   /** Insert a queued event, or return the original row for this owner's replayed key. */
@@ -86,8 +91,8 @@ export class EventStore {
     this.database.prepare(`
       INSERT INTO events (
         id, owner_id, idempotency_key, source, title, body, severity,
-        occurred_at, status, created_at, sensitive, click_behavior, attachments
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)
+        occurred_at, status, created_at, sensitive, click_behavior, attachments, conversation_options
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
       ON CONFLICT (owner_id, idempotency_key) DO NOTHING
     `).run(
       id,
@@ -102,6 +107,7 @@ export class EventStore {
       input.sensitive ? 1 : 0,
       input.clickBehavior ?? 'details',
       JSON.stringify(input.attachments ?? []),
+      JSON.stringify(input.conversationOptions ?? {}),
     );
 
     const row = this.database.prepare(
@@ -230,6 +236,7 @@ export class EventStore {
       sensitive: row.sensitive === 1,
       clickBehavior: row.click_behavior as ClickBehavior,
       attachments: JSON.parse(row.attachments as string) as AttachmentMetadata[],
+      conversationOptions: JSON.parse(row.conversation_options as string) as ConversationOverrides,
     };
   }
 

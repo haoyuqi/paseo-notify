@@ -44,6 +44,11 @@ test("the isolated Paseo daemon accepts text, returns attachments, and restores 
   }
 
   assert.equal((await call("POST", path, sample, false)).status, 401);
+  const rejected = await call("POST", path, {
+    ...sample, clickBehavior: "conversation", conversation: { project: "fixture-not-configured" },
+  });
+  assert.equal(rejected.status, 400);
+  assert.equal(rejected.body.code, "invalid_conversation_options");
   const submitted = await call("POST", path, sample);
   assert.equal(submitted.status, 201);
   assert.equal(submitted.body.status, "accepted");
@@ -82,7 +87,7 @@ test("the isolated Paseo daemon accepts text, returns attachments, and restores 
       ...sample,
       eventKey: randomUUID(),
       sensitive: true,
-      clickBehavior: "conversation",
+      clickBehavior: "details",
       attachments: attachments.map(({ name, mime, bytes }) => ({
         name, mime, base64: bytes.toString("base64"),
       })),
@@ -90,7 +95,7 @@ test("the isolated Paseo daemon accepts text, returns attachments, and restores 
     assert.equal(report.status, 201);
     const reportId = report.body.id;
     const reportDetail = await client.invokePluginRpc("paseo-notify", "event.detail", { eventId: reportId });
-    assert.equal(reportDetail.clickBehavior, "conversation");
+    assert.equal(reportDetail.clickBehavior, "details");
     assert.equal(reportDetail.conversationId, null);
     assert.deepEqual(reportDetail.attachments, attachments.map(({ name, mime, bytes }) => ({ name, mime, size: bytes.length })));
     for (const [attachmentIndex, { bytes }] of attachments.entries()) {
