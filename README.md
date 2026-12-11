@@ -6,6 +6,30 @@ Send your own notifications through [Paseo](https://paseo.sh/). Scripts, schedul
 
 Tap a notification to read the full message. The caller can also make a notification offer to open an Agent conversation with the event context. You confirm before Paseo starts the conversation.
 
+## First-time setup
+
+Run this once as the daemon user in the shell you will use for the example below. Set `PASEO_HOME` to the intended daemon home. The command creates a private config and fails if the file already exists.
+
+```sh
+export PASEO_HOME="${PASEO_HOME:-$HOME/.paseo}"
+NOTIFY_TOKEN=$(node -p 'require("node:crypto").randomBytes(32).toString("base64url")')
+NOTIFY_TOKEN="$NOTIFY_TOKEN" node --input-type=module <<'JS'
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const dir = join(process.env.PASEO_HOME, 'paseo-notify');
+mkdirSync(dir, { recursive: true, mode: 0o700 });
+writeFileSync(join(dir, 'config.json'), JSON.stringify({
+  tokens: { backup: process.env.NOTIFY_TOKEN }
+}), { flag: 'wx', mode: 0o600 });
+JS
+```
+
+Install the release checkout into the target daemon after enabling plugins:
+
+```sh
+paseo plugin install "$PWD" --home "$PASEO_HOME"
+```
+
 ## Send a notification
 
 ### Send your first notification
@@ -120,7 +144,7 @@ JSON
 
 - The full text and status are stored in `$PASEO_HOME/paseo-notify/events.sqlite`. A push includes the title, a short text preview, and an event ID. Set `"sensitive": true` to use a generic title and preview.
 - Once you confirm a conversation, the event context is sent to the selected model provider.
-- The plugin clears events with a recorded acceptance 30 days after submission by default. Set `retentionDays` to an integer from 1 to 365 in the plugin's `config.json` and reload to change this.
+- The plugin clears events with a recorded acceptance 30 days after first acceptance by default. Set `retentionDays` to an integer from 1 to 365 in the plugin's `config.json` and reload to change this.
 - Keep caller tokens private. If the socket is missing, verify the selected daemon home and inspect `paseo plugin logs paseo-notify --home "$PASEO_HOME"`.
 
 [MIT License](LICENSE)

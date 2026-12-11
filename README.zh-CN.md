@@ -6,6 +6,30 @@
 
 点开通知即可阅读完整正文。调用方也可以为某条通知启用对话入口，你确认后，Paseo 会带着事件上下文开启 Agent 对话。
 
+## 首次配置
+
+以 daemon 用户身份在运行下方示例的终端中执行一次。请先确认 `PASEO_HOME` 指向目标实例。命令创建私有配置文件；若文件已存在，会停止写入。
+
+```sh
+export PASEO_HOME="${PASEO_HOME:-$HOME/.paseo}"
+NOTIFY_TOKEN=$(node -p 'require("node:crypto").randomBytes(32).toString("base64url")')
+NOTIFY_TOKEN="$NOTIFY_TOKEN" node --input-type=module <<'JS'
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const dir = join(process.env.PASEO_HOME, 'paseo-notify');
+mkdirSync(dir, { recursive: true, mode: 0o700 });
+writeFileSync(join(dir, 'config.json'), JSON.stringify({
+  tokens: { backup: process.env.NOTIFY_TOKEN }
+}), { flag: 'wx', mode: 0o600 });
+JS
+```
+
+在目标 daemon 启用插件后，从发行版本的检出目录安装：
+
+```sh
+paseo plugin install "$PWD" --home "$PASEO_HOME"
+```
+
 ## 发送自定义通知
 
 ### 发送第一条通知
@@ -120,7 +144,7 @@ JSON
 
 - 完整正文和状态存放在 `$PASEO_HOME/paseo-notify/events.sqlite`。推送包含标题、简短正文预览和事件 ID。设置 `"sensitive": true` 可使用通用标题和预览。
 - 确认开启对话后，事件上下文会发送给所选模型的提供方。
-- 插件默认清理提交超过 30 天且已记录 Paseo 接受时间的事件。可在插件的 `config.json` 中将 `retentionDays` 设为 1 到 365 的整数，重载后生效。
+- 插件默认清理首次被 Paseo 接受已超过 30 天的事件。可在插件的 `config.json` 中将 `retentionDays` 设为 1 到 365 的整数，重载后生效。
 - 请妥善保管调用方令牌。若找不到 socket，请确认 daemon 主目录，然后运行 `paseo plugin logs paseo-notify --home "$PASEO_HOME"` 查看日志。
 
 [MIT 许可证](LICENSE)

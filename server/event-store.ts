@@ -151,14 +151,14 @@ export class EventStore {
     return row ? this.toEvent(row) : undefined;
   }
 
-  /** Delete daemon-accepted events created strictly before the valid cutoff. */
+  /** Delete daemon-accepted events accepted strictly before the valid cutoff. */
   purgeExpired(before: string): void {
     const cutoff = new Date(before);
     if (!Number.isFinite(cutoff.getTime())) {
       throw new RangeError('before must be a valid date');
     }
     this.database.prepare(`
-      DELETE FROM events WHERE accepted_at IS NOT NULL AND created_at < ?
+      DELETE FROM events WHERE accepted_at < ?
     `).run(cutoff.toISOString());
   }
 
