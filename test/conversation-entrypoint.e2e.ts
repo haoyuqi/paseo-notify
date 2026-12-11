@@ -34,7 +34,11 @@ test("the plugin entrypoint requires confirmation and reuses the Agent after res
 
   await mkdir(directory, { mode: 0o700 });
   await writeFile(join(directory, "config.json"), JSON.stringify({
-    tokens: { fixture: token }, conversation: { cwd: home, provider: "fixture/model" },
+    tokens: { fixture: token }, conversation: { cwd: directory, provider: "fixture/default" },
+    conversationOverrides: {
+      projects: { reports: home },
+      models: { "fixture/model": { modeIds: ["review"], thinkingOptionIds: ["low"] } },
+    },
   }), { mode: 0o600 });
   process.env.PASEO_HOME = home;
 
@@ -51,10 +55,10 @@ test("the plugin entrypoint requires confirmation and reuses the Agent after res
       const result = await registered.handler(registered.contract.input.parse(input), {
         paseo: {
           agents: {
-            async create(options: { cwd: string; config: { provider: string }; idempotencyKey: string; prompt: string }) {
+            async create(options: { cwd: string; config: { provider: string; modeId?: string; thinkingOptionId?: string }; idempotencyKey: string; prompt: string }) {
               attempts++;
               assert.equal(options.cwd, home);
-              assert.equal(options.config.provider, "fixture/model");
+              assert.deepEqual(options.config, { provider: "fixture/model", modeId: "review", thinkingOptionId: "low" });
               assert.match(options.idempotencyKey, /^paseo-notify:/);
               assert.match(options.prompt, /Source: fixture\nOccurred at: 2026-01-01T00:00:00Z/);
               assert.ok(options.prompt.endsWith("Synthetic conversation context"));
@@ -77,7 +81,7 @@ test("the plugin entrypoint requires confirmation and reuses the Agent after res
   const eventId = await new Promise<string>((resolve, reject) => {
     const body = JSON.stringify({
       eventKey: "conversation-fixture", source: "fixture", title: "Test", body: "Synthetic conversation context",
-      clickBehavior: "conversation", occurredAt: "2026-01-01T00:00:00Z",
+      clickBehavior: "conversation", conversation: { project: "reports", provider: "fixture/model", modeId: "review", thinkingOptionId: "low" }, occurredAt: "2026-01-01T00:00:00Z",
     });
     const req = request({
       socketPath, path: "/v1/notifications", method: "POST",

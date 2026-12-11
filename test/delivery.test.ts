@@ -11,6 +11,12 @@ test("sensitive pushes omit the original title and body", () => {
   assert.deepEqual(payload.data, { notificationId: event.id });
 });
 
+test("pushes declare a detail destination so clients can open the event without a callback", () => {
+  assert.deepEqual(pushPayload(event).open, {
+    type: "screen", screenId: "event-detail", params: { eventId: event.id },
+  });
+});
+
 test("limits the summary while preserving whole Unicode characters", () => {
   const payload = pushPayload({ ...event, body: "🚀".repeat(150) });
   assert.equal(payload.body, "🚀".repeat(120));

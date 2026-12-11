@@ -44,8 +44,19 @@ test("submission reaches the notification transport and survives restart", async
     const path = "/v1/notifications";
     const event = { eventKey: "text", source: "fixture", title: "Test", body: "A text notification" };
     assert.equal((await call("POST", path, undefined, event)).status, 401);
+    for (const invalid of [
+      { clickBehavior: "conversation" },
+      { clickBehavior: "conversation", conversation: { project: "unknown" } },
+      { conversation: { provider: "example/model" } },
+    ]) {
+      const rejected = await call("POST", path, ownerToken, { ...event, ...invalid });
+      assert.equal(rejected.status, 400);
+      assert.equal(rejected.body.code, "invalid_conversation_options");
+      assert.equal(sent.length, 0);
+    }
     const first = await call("POST", path, ownerToken, event);
     assert.equal(first.status, 201);
+    assert.equal((await call("POST", path, ownerToken, { ...event, clickBehavior: "conversation" })).status, 400);
     assert.equal(first.body.status, "accepted");
     const id = String(first.body.id);
     assert.equal(sent[0]?.body, event.body);
@@ -57,7 +68,7 @@ test("submission reaches the notification transport and survives restart", async
 
     accepting = false;
     const queued = await call("POST", path, ownerToken, {
-      ...event, eventKey: "attachment", sensitive: true, clickBehavior: "conversation",
+      ...event, eventKey: "attachment", sensitive: true, clickBehavior: "details",
       attachments: [{ name: "test.pdf", mime: "application/pdf", base64: Buffer.from("%PDF-1.0").toString("base64") }],
     });
     assert.equal(queued.body.status, "queued");
@@ -70,7 +81,7 @@ test("submission reaches the notification transport and survives restart", async
     assert.equal((await call("GET", `${path}/${id}`, ownerToken)).body.status, "opened");
     assert.equal((await call("GET", `${path}/${queuedId}`, ownerToken)).body.status, "accepted");
     assert.equal(sent[1]?.title, "Paseo Notify");
-    assert.equal(runtime.detail(queuedId)?.clickBehavior, "conversation");
+    assert.equal(runtime.detail(queuedId)?.clickBehavior, "details");
     const chunk = runtime.attachment(queuedId, 0, 0, 1024);
     assert.equal(Buffer.from(chunk?.base64 ?? "", "base64").toString(), "%PDF-1.0");
     assert.equal(chunk?.done, true);

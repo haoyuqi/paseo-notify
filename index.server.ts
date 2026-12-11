@@ -1,6 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { isAbsolute, join } from "node:path";
 import { attachmentChunkBytes, attachmentChunkRpc, eventDetailRpc, notificationOpenedRpc, startConversationRpc } from "./shared/rpc.ts";
+import { resolveConversation } from "./server/conversations.ts";
 import { loadConfig } from "./server/config.ts";
 import { startRuntime } from "./server/runtime.ts";
 
@@ -47,10 +48,11 @@ export default function contribute(server: PluginServerContext) {
     const event = runtime.detail(eventId);
     if (!event) throw new Error("Notification not found");
     if (event.conversationId) return { eventId, conversationId: event.conversationId, reused: true };
-    if (!config.conversation) throw new Error("No conversation workspace and provider are configured");
+    const target = resolveConversation(config, event.conversationOptions);
+    if (!target) throw new Error("Conversation workspace or model is unavailable");
     try {
       const conversationId = await runtime.conversations.start(
-        event, config.conversation, (options) => paseo.agents.create(options),
+        event, target, (options) => paseo.agents.create(options),
         (id) => runtime.saveConversation(event, id),
       );
       return { eventId, conversationId, reused: false };

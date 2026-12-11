@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { conversationOptionId, conversationProvider } from "./config.ts";
 
 export const maxAttachmentBytes = 4 * 1024 * 1024;
 
@@ -17,10 +18,17 @@ export const eventInputSchema = z.strictObject({
   occurredAt: z.iso.datetime({ offset: true }).optional(),
   sensitive: z.boolean().default(false),
   clickBehavior: z.enum(["details", "conversation"]).default("details"),
+  conversation: z.strictObject({
+    project: conversationOptionId.optional(),
+    provider: conversationProvider.optional(),
+    modeId: conversationOptionId.optional(),
+    thinkingOptionId: conversationOptionId.optional(),
+  }).optional(),
   attachments: z.array(attachmentSchema).max(2).default([]),
 });
 
 export type EventInput = z.output<typeof eventInputSchema>;
+export type ConversationOverrides = NonNullable<EventInput["conversation"]>;
 
 const magic = {
   "image/png": Buffer.from("89504e470d0a1a0a", "hex"),

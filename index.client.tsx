@@ -11,7 +11,7 @@ export default function contribute(client: PluginClientContext) {
     Component: EventDetailScreen,
   });
 
-  client.onNotificationOpen(async ({ event, rpc, navigation }) => {
+  client.onNotificationOpen(async ({ event, rpc, navigation, openScreen }) => {
     const eventId = event.data?.notificationId;
     if (typeof eventId !== "string") return;
 
@@ -28,7 +28,7 @@ export default function contribute(client: PluginClientContext) {
       return;
     }
 
-    client.openScreen({
+    openScreen({
       screenId: "event-detail",
       params: { eventId },
     });
