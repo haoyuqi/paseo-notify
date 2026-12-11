@@ -1,3 +1,4 @@
+import { loadNotificationDetail } from "./detail-retry";
 import { createPdfPreviewUrl } from "./pdf-preview";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
@@ -8,6 +9,7 @@ import { DocumentFrame } from "@getpaseo/plugin/client/ui";
 import {
   attachmentChunkRpc,
   eventDetailRpc,
+  notificationOpenedRpc,
   startConversationRpc,
 } from "../shared/rpc";
 import { getNotificationTapAction, nextAttachmentOffset } from "./notification-routing";
@@ -113,6 +115,7 @@ export function EventDetailScreen({ theme, layout, params, navigation }: PluginS
   const latestEventId = useRef(params.eventId);
   latestEventId.current = params.eventId;
   const getDetail = useRpc(eventDetailRpc);
+  const markOpened = useRpc(notificationOpenedRpc);
   const requestChunk = useRpc(attachmentChunkRpc);
   const startConversation = useRpc(startConversationRpc);
   const [detail, setDetail] = useState<EventDetail | null>(null);
@@ -120,6 +123,7 @@ export function EventDetailScreen({ theme, layout, params, navigation }: PluginS
   const [loading, setLoading] = useState(true);
   const [confirming, setConfirming] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [detailRetry, setDetailRetry] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -128,16 +132,23 @@ export function EventDetailScreen({ theme, layout, params, navigation }: PluginS
     setStarting(false);
     setLoading(true);
     setError(null);
-    void getDetail({ eventId: params.eventId ?? "" }).then(
+    const eventId = params.eventId;
+    if (!eventId) {
+      setError("This notification is missing its event ID.");
+      setLoading(false);
+      return;
+    }
+    void loadNotificationDetail(() => getDetail({ eventId }), () => active).then(
       (result) => {
-        if (!active) return;
+        if (!active || !result) return;
         setDetail(result);
         setConfirming(getNotificationTapAction(result).kind === "confirm-conversation");
+        if (result.status !== "opened") void markOpened({ eventId }).catch(() => undefined);
       },
       () => { if (active) setError("This notification could not be opened. Check your connection and try again."); },
     ).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [getDetail, params.eventId]);
+  }, [getDetail, markOpened, params.eventId, detailRetry]);
 
   const visibleDetail = detail?.id === params.eventId ? detail : null;
 
@@ -172,6 +183,11 @@ export function EventDetailScreen({ theme, layout, params, navigation }: PluginS
     <ScrollView style={styles.screen} contentContainerStyle={{ paddingBottom: 32 }}>
       {loading ? <Text style={styles.text}>Loading notification…</Text> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: "#a32626", marginBottom: 10 }}>{error}</Text> : null}
+      {error && !visibleDetail && Boolean(params.eventId) ? (
+        <Pressable accessibilityRole="button" style={styles.secondaryButton} onPress={() => setDetailRetry((count) => count + 1)}>
+          <Text style={{ ...styles.text, textAlign: "center" }}>Retry</Text>
+        </Pressable>
+      ) : null}
       {confirming && visibleDetail && !visibleDetail.conversationId ? (
         <View accessibilityRole="alert" style={{ marginTop: 18, padding: 16, borderRadius: 12, backgroundColor: theme.colors.surface1 }}>
           <Text style={{ ...styles.text, fontSize: 17, fontWeight: "700" }}>Start an Agent conversation?</Text>

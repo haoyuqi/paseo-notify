@@ -12,6 +12,7 @@ export function pushPayload(event: Deliverable): Parameters<PluginNotifications[
     key: event.id,
     title: event.sensitive ? "Paseo Notify" : event.title,
     body: event.sensitive ? "Open Paseo to view this notification." : Array.from(event.body).slice(0, 120).join(""),
+    open: { type: "screen", screenId: "event-detail", params: { eventId: event.id } },
     data: { notificationId: event.id },
   };
 }
