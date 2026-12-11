@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { PluginNotifications } from "@getpaseo/plugin/server";
 import { requirePrivateDirectory, type NotifyConfig } from "./config.ts";
 import { createConversations, isConversationDirectory, resolveConversation } from "./conversations.ts";
-import { createDelivery } from "./delivery.ts";
+import { sendNotification } from "./delivery.ts";
 import { decodeAttachment, eventInputSchema } from "./event-input.ts";
 import { EventStore, type StoredEvent } from "./event-store.ts";
 import { sweepRetention } from "./retention.ts";
@@ -26,18 +26,28 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
   requirePrivateDirectory(attachmentDirectory);
   const store = new EventStore(join(directory, "events.sqlite"));
   const conversations = createConversations();
-  const delivery = createDelivery(notifications, (id) => {
-    const event = store.getById(id);
-    if (event) store.markAccepted(event.ownerId, id);
-  });
+  const deliveryAttempts = new Map<string, Promise<StoredEvent>>();
 
-  const batchSize = 100;
-  let deliveryCursor: Pick<StoredEvent, "createdAt" | "id"> | undefined;
-  function deliverPending() {
-    const batch = store.listPending(batchSize, deliveryCursor);
-    const last = batch.at(-1);
-    deliveryCursor = batch.length === batchSize && last ? { createdAt: last.createdAt, id: last.id } : undefined;
-    for (const event of batch) void delivery.deliver(event);
+  function isAccepted(event: StoredEvent): boolean {
+    return Boolean(event.acceptedAt) || event.status === 'accepted' || event.status === 'opened';
+  }
+
+  function deliverOnce(event: StoredEvent): Promise<StoredEvent> {
+    if (isAccepted(event)) return Promise.resolve(event);
+    const current = deliveryAttempts.get(event.id);
+    if (current) return current;
+
+    const attempt = Promise.resolve().then(async () => {
+      if (!await sendNotification(notifications, event)) {
+        throw new HttpError(503, "Notification delivery failed", "delivery_failed");
+      }
+      const accepted = store.markAccepted(event.ownerId, event.id);
+      if (!accepted?.acceptedAt) throw new Error("Notification acceptance was not persisted");
+      return accepted;
+    }).finally(() => deliveryAttempts.delete(event.id));
+
+    deliveryAttempts.set(event.id, attempt);
+    return attempt;
   }
 
   let socket: Awaited<ReturnType<typeof startSubmissionServer>>;
@@ -62,8 +72,7 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
 
         const previous = store.getByKey(owner, event.eventKey);
         if (previous) {
-          if (!previous.acceptedAt) await delivery.deliver(previous);
-          return status(store.get(owner, previous.id) ?? previous);
+          return status(await deliverOnce(previous));
         }
 
         const attachments = decoded.map(({ file, bytes }) => {
@@ -93,8 +102,7 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
           conversationOptions: event.conversation,
           attachments,
         });
-        if (!saved.acceptedAt) await delivery.deliver(saved);
-        return status(store.get(owner, saved.id) ?? saved);
+        return status(await deliverOnce(saved));
       },
       lookup(owner, id) {
         const event = store.get(owner, id);
@@ -115,11 +123,8 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
   };
 
   cleanExpired();
-  deliverPending();
   const retentionTimer = setInterval(cleanExpired, 3_600_000);
   retentionTimer.unref();
-  const timer = setInterval(deliverPending, 5_000);
-  timer.unref();
 
   return {
     conversations,
@@ -146,10 +151,8 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
       }
     },
     async close() {
-      clearInterval(timer);
       clearInterval(retentionTimer);
       await socket.close();
-      await delivery.drain();
       await conversations.drain();
       store.close();
     },

@@ -20,7 +20,7 @@ export const eventDetailRpc = defineRpc({
     severity: z.enum(["info", "warning", "error", "critical"]),
     occurredAt: z.string(),
     createdAt: z.string(),
-    status: z.enum(["queued", "accepted", "opened"]),
+    status: z.enum(["failed", "accepted", "opened"]),
     conversationId: z.string().nullable(),
     clickBehavior: z.enum(["details", "conversation"]),
     sensitive: z.boolean(),
