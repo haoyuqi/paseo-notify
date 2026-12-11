@@ -1,36 +1,46 @@
 # Code map
 
-- `paseo-plugin.json` declares compatibility with Paseo 0.20.3 and later.
-- `index.server.ts` registers authenticated Paseo client RPCs and starts the server runtime. `index.client.tsx` contributes the notification click handler and the event screen.
-- `server/submit-server.ts` accepts local HTTP requests over a Unix socket. It resolves bearer credentials to caller IDs before reading or writing events.
-- `server/runtime.ts` validates submissions, persists events and attachments, and makes one direct delivery attempt per new or failed replay. `server/event-store.ts` holds notification status and conversation associations in SQLite.
-- `server/delivery.ts` limits the push payload and calls the official Paseo notification API. `server/conversations.ts` gates one conversation creation per event and reuses the saved ID.
-- `shared/rpc.ts` is the client/server wire contract.
-- `test/` contains Node test runner fixtures. CI publishes the aggregate check `CI result`.
+## Entry points
 
-The server reads `config.json` from the daemon home under `paseo-notify/`. Create that directory with mode `0700` and the config with mode `0600`. The plugin rejects group-accessible state and attachment directories. Use a separate config for each daemon.
+| Path | Responsibility |
+| --- | --- |
+| `paseo-plugin.json` | Declares the plugin ID and minimum Paseo version, 0.20.3. |
+| `index.server.ts` | Loads config from the daemon home, starts the runtime, and registers the Paseo RPC handlers. |
+| `index.client.tsx` | Registers the notification detail screen and the notification-open handler. |
+| `shared/rpc.ts` | Defines the typed RPCs for event detail, opening status, conversation creation, and attachment chunks. |
+
+## Submitting and delivering notifications
+
+1. [`server/submit-server.ts`](../server/submit-server.ts) serves `POST /v1/notifications` and `GET /v1/notifications/:id` over a Unix socket. It resolves bearer credentials to caller IDs. The GET response contains `id`, `status`, `acceptedAt`, and `openedAt`, and is scoped to the submitting caller.
+2. [`server/event-input.ts`](../server/event-input.ts) validates the request. The required fields are `eventKey`, `source`, `title`, and `body`. The defaults are `severity: "info"`, `sensitive: false`, and `clickBehavior: "details"`. The runtime supplies the current time if `occurredAt` is missing.
+3. [`server/runtime.ts`](../server/runtime.ts) checks conversation options before deduplication, saves the event, and attempts delivery. [`server/event-store.ts`](../server/event-store.ts) uses one SQLite table, `events`, with a unique key on `(owner_id, idempotency_key)`. It stores the complete event, lifecycle timestamps, click behavior, requested conversation options, and any associated conversation ID.
+4. [`server/delivery.ts`](../server/delivery.ts) sends through the Paseo notifications API using the event ID as the push key. A new event gets one immediate delivery attempt. A rate limit or transport error returns HTTP 503 with `delivery_failed`. A caller can retry with the same `eventKey` to resend the original event, using the original push key. Concurrent submissions share one attempt and acceptance write. A replay of an accepted or opened event returns its current status. The `acceptedAt` timestamp reflects daemon acceptance. `openedAt` reflects the first recorded open.
+
+The runtime also supports attachment storage and retrieval. The server validates PNG, JPEG, and PDF inputs, with a limit of two files and 4 MiB per file. SQLite stores attachment metadata and a SHA-256 reference. Original bytes are kept in the private `attachments/` directory and retrieved through RPC. The client can show images and uses a document frame for PDF on web. Native clients currently show a PDF limitation message.
+
+## Opening notifications and conversations
+
+- [`client/notification-open.ts`](../client/notification-open.ts) records the open and looks up the event. [`client/notification-routing.ts`](../client/notification-routing.ts) chooses the existing Agent or the detail screen.
+- [`client/event-detail.tsx`](../client/event-detail.tsx) shows the event, uses [`client/detail-retry.ts`](../client/detail-retry.ts) for reconnects, and records the open if needed. Conversation mode presents confirmation before creation. On failure the user can still view the event.
+- [`server/conversations.ts`](../server/conversations.ts) resolves `project`, `provider`, `modeId`, and `thinkingOptionId` against daemon defaults and allowed overrides. The runtime requires a valid directory and an effective model before persisting a conversation-mode request. It checks the directory and policy again before creating an Agent. Invalid combinations return HTTP 400 with `invalid_conversation_options`. Structurally invalid input returns `invalid_notification`. A valid replay keeps the original event and options.
+- Agent creation uses an event-specific idempotency key and saves the returned Agent ID. The initial message contains the source, occurrence time, and body. Subsequent conversation-mode taps use the saved ID.
+
+## State and configuration
+
+[`server/config.ts`](../server/config.ts) reads `<daemon-home>/paseo-notify/config.json`. The daemon user must own the state directory and config file. Use mode `0700` for directories and `0600` for the file. The default socket and database are `submit.sock` and `events.sqlite` in the same directory.
 
 | Config key | Description |
 | --- | --- |
-| `tokens` | Object mapping caller IDs to distinct bearer tokens. Tokens must have 32–128 URL-safe characters. |
-| `socketPath` | Optional absolute path. Defaults to `paseo-notify/submit.sock` under the daemon home. Unix sockets have a short platform-dependent path limit. |
-| `retentionDays` | Optional integer from 1 to 365. The default is 30. Startup and hourly sweeps permanently remove events with `accepted_at` past the cutoff and unreferenced attachment files. Failed and other unaccepted records are retained for explicit replay. |
-| `conversation` | Optional server-selected `cwd`, `provider` in `provider/model` form, and `modeId`. |
+| `tokens` | Caller IDs mapped to distinct bearer tokens, each 32–128 URL-safe characters. |
+| `socketPath` | Optional absolute path for the submission socket. Keep it short enough for the platform. |
+| `retentionDays` | Optional integer from 1 to 365, default 30. [`server/retention.ts`](../server/retention.ts) sweeps daemon-accepted events at startup and hourly. The cutoff uses the event's creation time. Failed records remain available for explicit replay. |
+| `conversation` | Optional default `cwd`, Paseo `provider/model` ID, `modeId`, and `thinkingOptionId`. |
+| `conversationOverrides` | Optional project aliases mapped to absolute paths, and allowed model IDs mapped to permitted modes and thinking options. A model change drops the previous model's mode and thinking defaults. |
 
-Send `POST /v1/notifications` with an `Authorization: Bearer …` header and an `application/json` body. The required fields are `eventKey`, `source`, `title`, and `body`. Optional fields include `severity`, `occurredAt`, `sensitive`, `clickBehavior` (`details` or `conversation`), and `attachments`. Each attachment carries `name`, `mime`, and `base64`.
+SQLite migrates legacy unaccepted rows to `failed`. Existing accepted and opened timestamps, event IDs, and conversation associations survive migration. An opened record with no acceptance timestamp keeps that timestamp empty and is treated as opened on replay.
 
-The server stores a new event as `failed`, then immediately makes one Paseo notification attempt. A `sent` or `deduplicated` transport result records acceptance and returns HTTP 201. A transport rejection, rate limit, or error returns HTTP 503 with the stable `delivery_failed` code, leaves the record at `failed`, and schedules no retry. Concurrent requests for the same owner and `eventKey` share the transport attempt and acceptance write.
+## Verification
 
-After a failure, the caller can explicitly replay the same owner and `eventKey`. The replay uses the original stored event, including its UUID as the stable push key, and makes another single attempt. A replay of an `accepted` or `opened` record returns its existing state without sending again. `GET /v1/notifications/:id` returns `failed`, `accepted`, or `opened` plus lifecycle timestamps to the same caller.
-
-Run `npm run check`, `npm test`, and `npm run test:e2e`. The automated E2E uses a temporary socket and database with a simulated notification transport. It covers failure responses, explicit retry, concurrent idempotence, attachment retention, and restarts with no automatic delivery. To run `npm run test:daemon`, install or reload this plugin in the project’s isolated daemon at `.local/paseo-test/`, make the daemon available on a loopback port, and configure a distinct `fixture` caller token. Run the command on the daemon host so it can reach that loopback listener. `PASEO_NOTIFY_TEST_ENDPOINT` overrides the default `127.0.0.1:16767` endpoint. The integration test sends synthetic text and attachment fixtures, restarts the isolated daemon, and verifies that accepted and opened timestamps and the original notification ID survived. Phone and Mac notification acceptance uses paired clients. The desktop/web client passes a local PDF blob URL to Paseo’s document frame. The native mobile client shows the attachment metadata and a preview limitation message.
-
-The notification detail screen retries when the client connection is still coming up and offers a manual retry if it cannot load. A successful detail load records the open when the notification handler could not record it first.
-
-For `clickBehavior: "conversation"`, an optional `conversation` object accepts `project`, `provider`, `modeId`, and `thinkingOptionId`. `project` is a server-defined alias. The top-level server configuration `conversationOverrides.projects` maps aliases to absolute paths. `conversationOverrides.models` maps provider/model IDs to allowed `modeIds` and `thinkingOptionIds`. The plugin checks overrides both when accepting the event and before creating an Agent. An unknown option, missing effective project or model for a conversation, or a target that is not an existing directory returns HTTP 400 with `invalid_conversation_options`, before storing or sending a notification. Nonempty conversation options also require conversation click behavior. Requests are validated against the current configuration before replay lookup. A valid replay returns the first submission, including its original choices.
-
-For example, a caller can submit `"conversation": {"project":"reports","provider":"codex/codex/gpt-6-luna","thinkingOptionId":"medium"}` if those overrides are approved on the server. With no override, the server's `conversation.cwd` and `conversation.provider` supply the project and model. The server may also set `conversation.modeId` and `conversation.thinkingOptionId`. If omitted, Paseo supplies its normal defaults. When a caller changes the model, mode and thinking defaults for the previous model do not carry over. A new conversation needs an effective project and model. Existing notifications and their saved conversations remain compatible with earlier configuration files.
-
-SQLite startup migration replaces the legacy `queued` status constraint inside an immediate transaction. Legacy `queued` rows with `accepted_at` become `accepted`, rows with `opened_at` become `opened`, and remaining unaccepted rows become `failed`. Accepted and opened timestamps, attachments, click behavior, and conversation associations are copied unchanged. A legacy `opened` row with null `accepted_at` remains opened and is not repushed by replay because the click records that delivery may already have occurred.
-
-CI runs the full suite on PRs, pushes to `main`, and merge-queue checks under the existing `CI result` gate. The daily workflow runs the same suite at 17:23 UTC, checks the latest publicly released Paseo CLI separately, and can also be started manually. The merge gate uses the pinned minimum Paseo version. On a host with npm and an unused local loopback port, `bash test/run-isolated-daemon.sh` starts a temporary Paseo 0.20.3 instance with synthetic credentials and runs the real-daemon tests.
+- `npm run check`, `npm test`, and `npm run test:e2e` cover typing, unit behavior, and integrated plugin behavior with synthetic inputs.
+- `bash test/run-isolated-daemon.sh` installs the source checkout into a temporary daemon, disables relay, and runs `test/live-daemon.integration.mjs` on loopback port 16767. The port must be available. The runner defaults to Paseo 0.20.3. Set `PASEO_NOTIFY_TEST_CLI_VERSION` to test another CLI version. The integration test also accepts `PASEO_NOTIFY_TEST_ENDPOINT` when run against a separately configured daemon.
+- [CI](../.github/workflows/ci.yml) runs on PRs, pushes to `main`, and merge-group events, and is callable by other workflows. The aggregate check is `CI result`. [Daily full test](../.github/workflows/daily-full-test.yml) runs at 17:23 UTC or on demand and adds a check against the latest published Paseo CLI.
