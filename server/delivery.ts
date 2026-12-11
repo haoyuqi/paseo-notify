@@ -17,26 +17,13 @@ export function pushPayload(event: Deliverable): Parameters<PluginNotifications[
   };
 }
 
-export function createDelivery(
-  notifications: PluginNotifications,
-  markAccepted: (id: string) => void,
-) {
-  const running = new Map<string, Promise<void>>();
-
-  function deliver(event: Deliverable): Promise<void> {
-    const current = running.get(event.id);
-    if (current) return current;
-
-    const pending = Promise.resolve().then(async () => {
-      const result = await notifications.send(pushPayload(event));
-      if (result.status === "sent" || result.status === "deduplicated") markAccepted(event.id);
-    }).catch(() => {
-      // The persisted record stays queued for retry. The error may contain private event data.
-    }).finally(() => running.delete(event.id));
-
-    running.set(event.id, pending);
-    return pending;
+export async function sendNotification(notifications: PluginNotifications, event: Deliverable): Promise<boolean> {
+  const payload = pushPayload(event);
+  try {
+    const result = await notifications.send(payload);
+    return result.status === "sent" || result.status === "deduplicated";
+  } catch {
+    // Transport errors can contain private event data.
+    return false;
   }
-
-  return { deliver, drain: () => Promise.all(running.values()) };
 }

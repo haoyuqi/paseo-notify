@@ -21,7 +21,7 @@ async function withServer(run: (socketPath: string) => Promise<void>): Promise<v
       tokens: { 'service-a': tokenA, 'service-b': tokenB },
       submit: async (owner, input) => ({ id: 'notice-1', ownerId: owner, input, attachmentData: 'private' }),
       lookup: (owner, id) => id === 'notice-1'
-        ? { id, ownerId: owner, body: 'private event body', base64: 'c2VjcmV0', status: 'queued' }
+        ? { id, ownerId: owner, body: 'private event body', base64: 'c2VjcmV0', status: 'failed' }
         : undefined,
     });
     await run(socketPath);
@@ -98,7 +98,7 @@ test('submission and lookup use the owner from the bearer token and return safe 
 
     const fetched = await send(socketPath, 'GET', '/v1/notifications/notice-1', { token: tokenB });
     assert.equal(fetched.status, 200);
-    assert.deepEqual(fetched.body, { id: 'notice-1', body: 'private event body', status: 'queued' });
+    assert.deepEqual(fetched.body, { id: 'notice-1', body: 'private event body', status: 'failed' });
   });
 });
 

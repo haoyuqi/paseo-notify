@@ -2,8 +2,38 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { ConversationOverrides } from './event-input.ts';
 
-export type EventStatus = 'queued' | 'accepted' | 'opened';
+export type EventStatus = 'failed' | 'accepted' | 'opened';
 export type ClickBehavior = 'details' | 'conversation';
+
+const eventTable = (name: string, ifNotExists = false) => `
+  CREATE TABLE ${ifNotExists ? 'IF NOT EXISTS ' : ''}${name} (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    source TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('failed', 'accepted', 'opened')),
+    created_at TEXT NOT NULL,
+    accepted_at TEXT,
+    opened_at TEXT,
+    conversation_id TEXT,
+    sensitive INTEGER NOT NULL DEFAULT 0,
+    click_behavior TEXT NOT NULL DEFAULT 'details'
+      CHECK (click_behavior IN ('details', 'conversation')),
+    attachments TEXT NOT NULL DEFAULT '[]',
+    conversation_options TEXT NOT NULL DEFAULT '{}',
+    UNIQUE (owner_id, idempotency_key)
+  )
+`;
+
+const eventColumns = `
+  id, owner_id, idempotency_key, source, title, body, severity, occurred_at,
+  status, created_at, accepted_at, opened_at, conversation_id, sensitive,
+  click_behavior, attachments, conversation_options
+`;
 
 export interface AttachmentMetadata {
   name: string;
@@ -52,39 +82,21 @@ export class EventStore {
 
   constructor(dbPath: string) {
     this.database = new DatabaseSync(dbPath);
-    this.database.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA foreign_keys = ON;
-      CREATE TABLE IF NOT EXISTS events (
-        id TEXT PRIMARY KEY,
-        owner_id TEXT NOT NULL,
-        idempotency_key TEXT NOT NULL,
-        source TEXT NOT NULL,
-        title TEXT NOT NULL,
-        body TEXT NOT NULL,
-        severity TEXT NOT NULL,
-        occurred_at TEXT NOT NULL,
-        status TEXT NOT NULL CHECK (status IN ('queued', 'accepted', 'opened')),
-        created_at TEXT NOT NULL,
-        accepted_at TEXT,
-        opened_at TEXT,
-        conversation_id TEXT,
-        sensitive INTEGER NOT NULL DEFAULT 0,
-        click_behavior TEXT NOT NULL DEFAULT 'details'
-          CHECK (click_behavior IN ('details', 'conversation')),
-        attachments TEXT NOT NULL DEFAULT '[]',
-        conversation_options TEXT NOT NULL DEFAULT '{}',
-        UNIQUE (owner_id, idempotency_key)
-      );
-      CREATE INDEX IF NOT EXISTS events_owner_id_id ON events (owner_id, id);
-    `);
-    this.ensureColumn('sensitive', 'INTEGER NOT NULL DEFAULT 0');
-    this.ensureColumn('click_behavior', "TEXT NOT NULL DEFAULT 'details'");
-    this.ensureColumn('attachments', "TEXT NOT NULL DEFAULT '[]'");
-    this.ensureColumn('conversation_options', "TEXT NOT NULL DEFAULT '{}'");
+    try {
+      this.database.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA foreign_keys = ON;
+        ${eventTable('events', true)};
+        CREATE INDEX IF NOT EXISTS events_owner_id_id ON events (owner_id, id);
+      `);
+      this.migrateSchema();
+    } catch (error) {
+      this.database.close();
+      throw error;
+    }
   }
 
-  /** Insert a queued event, or return the original row for this owner's replayed key. */
+  /** Insert a failed event, or return the original row for this owner's replayed key. */
   submit(input: NewEvent): StoredEvent {
     const now = new Date().toISOString();
     const id = randomUUID();
@@ -92,7 +104,7 @@ export class EventStore {
       INSERT INTO events (
         id, owner_id, idempotency_key, source, title, body, severity,
         occurred_at, status, created_at, sensitive, click_behavior, attachments, conversation_options
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?)
       ON CONFLICT (owner_id, idempotency_key) DO NOTHING
     `).run(
       id,
@@ -139,23 +151,7 @@ export class EventStore {
     return row ? this.toEvent(row) : undefined;
   }
 
-  /** Return events without daemon acceptance in creation order for delivery recovery. */
-  listPending(limit = 100, after?: Pick<StoredEvent, 'createdAt' | 'id'>): StoredEvent[] {
-    if (!Number.isInteger(limit) || limit < 0) {
-      throw new RangeError('limit must be a non-negative integer');
-    }
-    const rows = after
-      ? this.database.prepare(`
-          SELECT * FROM events WHERE accepted_at IS NULL AND (created_at, id) > (?, ?)
-          ORDER BY created_at, id LIMIT ?
-        `).all(after.createdAt, after.id, limit)
-      : this.database.prepare(`
-          SELECT * FROM events WHERE accepted_at IS NULL ORDER BY created_at, id LIMIT ?
-        `).all(limit);
-    return rows.map((row) => this.toEvent(row));
-  }
-
-  /** Delete only daemon-accepted events created strictly before the valid cutoff. */
+  /** Delete daemon-accepted events created strictly before the valid cutoff. */
   purgeExpired(before: string): void {
     const cutoff = new Date(before);
     if (!Number.isFinite(cutoff.getTime())) {
@@ -183,7 +179,7 @@ export class EventStore {
     this.database.prepare(`
       UPDATE events
       SET accepted_at = COALESCE(accepted_at, ?),
-          status = CASE WHEN status = 'queued' THEN 'accepted' ELSE status END
+          status = CASE WHEN status = 'failed' THEN 'accepted' ELSE status END
       WHERE owner_id = ? AND id = ?
     `).run(now, ownerId, eventId);
     return this.get(ownerId, eventId);
@@ -248,6 +244,46 @@ export class EventStore {
     const columns = this.database.prepare('PRAGMA table_info(events)').all();
     if (!columns.some((column) => column.name === name)) {
       this.database.exec(`ALTER TABLE events ADD COLUMN ${name} ${declaration}`);
+    }
+  }
+
+  private migrateSchema(): void {
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      this.ensureColumn('sensitive', 'INTEGER NOT NULL DEFAULT 0');
+      this.ensureColumn('click_behavior', "TEXT NOT NULL DEFAULT 'details'");
+      this.ensureColumn('attachments', "TEXT NOT NULL DEFAULT '[]'");
+      this.ensureColumn('conversation_options', "TEXT NOT NULL DEFAULT '{}'");
+
+      const row = this.database.prepare(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'",
+      ).get();
+      if (!row || /\bfailed\b/i.test(row.sql as string)) {
+        this.database.exec('COMMIT');
+        return;
+      }
+
+      this.database.exec(`
+        ${eventTable('events_migrated')};
+        INSERT INTO events_migrated (${eventColumns})
+        SELECT
+          id, owner_id, idempotency_key, source, title, body, severity, occurred_at,
+          CASE
+            WHEN status = 'opened' OR opened_at IS NOT NULL THEN 'opened'
+            WHEN status = 'accepted' OR accepted_at IS NOT NULL THEN 'accepted'
+            ELSE 'failed'
+          END,
+          created_at, accepted_at, opened_at, conversation_id, sensitive,
+          click_behavior, attachments, conversation_options
+        FROM events;
+        DROP TABLE events;
+        ALTER TABLE events_migrated RENAME TO events;
+        CREATE INDEX IF NOT EXISTS events_owner_id_id ON events (owner_id, id);
+      `);
+      this.database.exec('COMMIT');
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
     }
   }
 }

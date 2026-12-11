@@ -39,16 +39,16 @@ test("expired accepted events release attachments only after the last live refer
       attachments: [{ name: "fixture.png", mime: "image/png", size: 7, sha256 }],
     };
     const accepted = store.submit({ ...input, idempotencyKey: "accepted" });
-    const queued = store.submit({ ...input, idempotencyKey: "queued" });
-    const later = new Date(Date.parse(queued.createdAt) + 32 * 86_400_000);
+    const failed = store.submit({ ...input, idempotencyKey: "failed" });
+    const later = new Date(Date.parse(failed.createdAt) + 32 * 86_400_000);
     store.markAccepted(input.ownerId, accepted.id);
     sweepRetention(store, directory, 30, later);
     assert.equal(store.getById(accepted.id), undefined);
-    assert.equal(store.getById(queued.id)?.status, "queued");
+    assert.equal(store.getById(failed.id)?.status, "failed");
     assert.ok(readdirSync(directory).includes(sha256));
-    store.markAccepted(input.ownerId, queued.id);
+    store.markAccepted(input.ownerId, failed.id);
     sweepRetention(store, directory, 30, later);
-    assert.equal(store.getById(queued.id), undefined);
+    assert.equal(store.getById(failed.id), undefined);
     assert.ok(!readdirSync(directory).includes(sha256));
   } finally {
     store.close();

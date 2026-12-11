@@ -32,7 +32,7 @@ test('replay returns the original event and lifecycle state', () => {
     const store = new EventStore(path);
     try {
       const first = store.submit(fixture('service-a'));
-      assert.equal(first.status, 'queued');
+      assert.equal(first.status, 'failed');
       const accepted = store.markAccepted('service-a', first.id);
       assert.equal(accepted?.status, 'accepted');
 
@@ -60,7 +60,7 @@ test('idempotency keys and reads are scoped to the caller', () => {
       assert.equal(store.markAccepted('service-b', ownerA.id), undefined);
       assert.equal(store.markOpened('service-b', ownerA.id), undefined);
       assert.equal(store.associateConversation('service-b', ownerA.id, 'conversation-x'), undefined);
-      assert.equal(store.get('service-a', ownerA.id)?.status, 'queued');
+      assert.equal(store.get('service-a', ownerA.id)?.status, 'failed');
     } finally {
       store.close();
     }
@@ -93,7 +93,7 @@ test('purge removes only accepted events strictly older than cutoff and hashes r
       assert.equal(store.getById(expired.id), undefined);
       assert.ok(store.getById(boundary.id));
       assert.ok(store.getById(recent.id));
-      assert.equal(store.getById(pending.id)?.status, 'queued');
+      assert.equal(store.getById(pending.id)?.status, 'failed');
       assert.deepEqual(store.attachmentHashes(), new Set(['b'.repeat(64), 'c'.repeat(64), 'd'.repeat(64)]));
       assert.throws(() => store.purgeExpired('not-a-date'), RangeError);
     } finally {
@@ -120,10 +120,10 @@ test('getByKey returns the persisted replay including attachment metadata', () =
   });
 });
 
-test('queued state, accepted/opened state, and conversation survive reopening the database', () => {
+test('failed state, accepted/opened state, and conversation survive reopening the database', () => {
   withDatabase((path) => {
     let store = new EventStore(path);
-    const queued = store.submit(fixture('queued-owner'));
+    const failed = store.submit(fixture('failed-owner'));
     const persisted = store.submit(fixture('persistent-owner'));
     store.markAccepted('persistent-owner', persisted.id);
     store.associateConversation('persistent-owner', persisted.id, 'conversation-abc');
@@ -131,7 +131,7 @@ test('queued state, accepted/opened state, and conversation survive reopening th
 
     store = new EventStore(path);
     try {
-      assert.equal(store.get('queued-owner', queued.id)?.status, 'queued');
+      assert.equal(store.get('failed-owner', failed.id)?.status, 'failed');
       const afterRestart = store.get('persistent-owner', persisted.id);
       assert.equal(afterRestart?.status, 'accepted');
       assert.equal(afterRestart?.conversationId, 'conversation-abc');
@@ -154,7 +154,7 @@ test('queued state, accepted/opened state, and conversation survive reopening th
   });
 });
 
-test('trusted lookup, pending listing, and optional metadata defaults are persisted', () => {
+test('trusted lookup and optional metadata defaults are persisted', () => {
   withDatabase((path) => {
     const store = new EventStore(path);
     try {
@@ -181,10 +181,7 @@ test('trusted lookup, pending listing, and optional metadata defaults are persis
       assert.deepEqual(configured.attachments, [attachment]);
 
       store.markAccepted('service-b', configured.id);
-      assert.deepEqual(store.listPending(), [defaults]);
-      assert.deepEqual(store.listPending(0), []);
-      assert.throws(() => store.listPending(-1), RangeError);
-      assert.throws(() => store.listPending(1.5), RangeError);
+      assert.equal(store.getById(defaults.id)?.status, 'failed');
     } finally {
       store.close();
     }
@@ -246,6 +243,81 @@ test('upgrading a database from before per-event options preserves existing noti
       });
     } finally {
       upgraded.close();
+    }
+  });
+});
+
+test('legacy queued rows migrate to failed while accepted and opened records survive', () => {
+  withDatabase((path) => {
+    const legacy = new DatabaseSync(path);
+    try {
+      legacy.exec(`
+        CREATE TABLE events (
+          id TEXT PRIMARY KEY,
+          owner_id TEXT NOT NULL,
+          idempotency_key TEXT NOT NULL,
+          source TEXT NOT NULL,
+          title TEXT NOT NULL,
+          body TEXT NOT NULL,
+          severity TEXT NOT NULL,
+          occurred_at TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('queued', 'accepted', 'opened')),
+          created_at TEXT NOT NULL,
+          accepted_at TEXT,
+          opened_at TEXT,
+          conversation_id TEXT,
+          sensitive INTEGER NOT NULL DEFAULT 0,
+          click_behavior TEXT NOT NULL DEFAULT 'details'
+            CHECK (click_behavior IN ('details', 'conversation')),
+          attachments TEXT NOT NULL DEFAULT '[]',
+          conversation_options TEXT NOT NULL DEFAULT '{}',
+          UNIQUE (owner_id, idempotency_key)
+        );
+      `);
+      const insert = legacy.prepare(`
+        INSERT INTO events (
+          id, owner_id, idempotency_key, source, title, body, severity, occurred_at,
+          status, created_at, accepted_at, opened_at, conversation_id, sensitive,
+          click_behavior, attachments, conversation_options
+        ) VALUES (?, 'legacy-owner', ?, 'fixture', 'Legacy', 'Original body', 'info',
+          '2026-01-01T00:00:00.000Z', ?, '2026-01-01T00:00:00.000Z', ?, ?, ?, 0,
+          'details', '[]', '{}')
+      `);
+      insert.run('00000000-0000-4000-8000-000000000001', 'queued', 'queued',
+        null, null, null);
+      insert.run('00000000-0000-4000-8000-000000000002', 'accepted', 'accepted',
+        '2026-01-02T00:00:00.000Z', null, 'conversation-accepted');
+      insert.run('00000000-0000-4000-8000-000000000003', 'opened', 'opened',
+        '2026-01-03T00:00:00.000Z', '2026-01-04T00:00:00.000Z', 'conversation-opened');
+    } finally {
+      legacy.close();
+    }
+
+    let store = new EventStore(path);
+    try {
+      const failed = store.get('legacy-owner', '00000000-0000-4000-8000-000000000001');
+      assert.equal(failed?.status, 'failed');
+      assert.equal(failed?.createdAt, '2026-01-01T00:00:00.000Z');
+
+      const accepted = store.get('legacy-owner', '00000000-0000-4000-8000-000000000002');
+      assert.equal(accepted?.status, 'accepted');
+      assert.equal(accepted?.acceptedAt, '2026-01-02T00:00:00.000Z');
+      assert.equal(accepted?.conversationId, 'conversation-accepted');
+
+      const opened = store.get('legacy-owner', '00000000-0000-4000-8000-000000000003');
+      assert.equal(opened?.status, 'opened');
+      assert.equal(opened?.acceptedAt, '2026-01-03T00:00:00.000Z');
+      assert.equal(opened?.openedAt, '2026-01-04T00:00:00.000Z');
+      assert.equal(opened?.conversationId, 'conversation-opened');
+    } finally {
+      store.close();
+    }
+
+    store = new EventStore(path);
+    try {
+      assert.equal(store.get('legacy-owner', '00000000-0000-4000-8000-000000000002')?.status, 'accepted');
+    } finally {
+      store.close();
     }
   });
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createDelivery, pushPayload } from "../server/delivery.ts";
+import { pushPayload, sendNotification } from "../server/delivery.ts";
 
 const event = { id: "fixture-id", title: "Test", body: "Sample text", sensitive: false };
 
@@ -26,30 +26,26 @@ test("limits the summary while preserving whole Unicode characters", () => {
   assert.equal(payload.body, "🚀".repeat(120));
 });
 
-test("joins concurrent attempts and records acceptance once", async () => {
-  let sends = 0;
-  let accepted = 0;
-  const delivery = createDelivery({
-    async send() {
-      sends++;
-      return { status: "deduplicated" };
-    },
-  }, () => { accepted++; });
-  await Promise.all([delivery.deliver(event), delivery.deliver(event)]);
-  assert.equal(sends, 1);
-  assert.equal(accepted, 1);
+test("only sent and deduplicated results count as accepted", async () => {
+  assert.equal(await sendNotification({
+    async send() { return { status: "rate_limited" }; },
+  }, event), false);
+  assert.equal(await sendNotification({
+    async send() { return { status: "sent", notificationId: "fixture" }; },
+  }, event), true);
+  assert.equal(await sendNotification({
+    async send() { return { status: "deduplicated", notificationId: "fixture" }; },
+  }, event), true);
 });
 
-test("leaves a rate-limited event eligible for retry", async () => {
+test("transport errors fail the current attempt without another send", async () => {
   let sends = 0;
-  let accepted = 0;
-  const delivery = createDelivery({
+  const accepted = await sendNotification({
     async send() {
-      return ++sends === 1 ? { status: "rate_limited" } : { status: "sent", notificationId: "fixture" };
+      sends++;
+      throw new Error("Synthetic transport failure");
     },
-  }, () => { accepted++; });
-  await delivery.deliver(event);
-  assert.equal(accepted, 0);
-  await delivery.deliver(event);
-  assert.equal(accepted, 1);
+  }, event);
+  assert.equal(accepted, false);
+  assert.equal(sends, 1);
 });

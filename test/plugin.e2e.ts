@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { PluginNotifications } from "@getpaseo/plugin/server";
@@ -85,24 +86,65 @@ test("submission reaches the notification transport and survives restart", async
     assert.equal(runtime.opened(id)?.body, event.body);
 
     accepting = false;
-    const queued = await call("POST", path, ownerToken, {
+    const failed = await call("POST", path, ownerToken, {
       ...event, eventKey: "attachment", sensitive: true, clickBehavior: "details",
       attachments: [{ name: "test.pdf", mime: "application/pdf", base64: Buffer.from("%PDF-1.0").toString("base64") }],
     });
-    assert.equal(queued.body.status, "queued");
-    const queuedId = String(queued.body.id);
+    assert.equal(failed.status, 503);
+    assert.equal(failed.body.code, "delivery_failed");
+    assert.equal(sent.length, 2);
+
+    const database = new DatabaseSync(join(directory, "events.sqlite"));
+    let failedId: string;
+    try {
+      const row = database.prepare(`
+        SELECT id, status FROM events WHERE owner_id = 'example' AND idempotency_key = 'attachment'
+      `).get();
+      failedId = String(row?.id);
+      assert.equal(row?.status, "failed");
+    } finally {
+      database.close();
+    }
+    assert.equal((await call("GET", `${path}/${failedId}`, ownerToken)).body.status, "failed");
 
     await runtime.close();
     runtime = undefined;
     accepting = true;
     runtime = await startRuntime(directory, config, notifications);
+    await delay(5_500);
     assert.equal((await call("GET", `${path}/${id}`, ownerToken)).body.status, "opened");
-    assert.equal((await call("GET", `${path}/${queuedId}`, ownerToken)).body.status, "accepted");
+    assert.equal((await call("GET", `${path}/${failedId}`, ownerToken)).body.status, "failed");
+    assert.equal(sent.length, 2);
+
+    const retry = await call("POST", path, ownerToken, {
+      ...event, eventKey: "attachment", title: "Changed retry title", body: "Changed retry body",
+    });
+    assert.equal(retry.status, 201);
+    assert.equal(retry.body.id, failedId);
+    assert.equal(retry.body.status, "accepted");
+    assert.equal(sent.length, 3);
+    assert.equal(sent[2]?.key, failedId);
     assert.equal(sent[2]?.title, "Paseo Notify");
-    assert.equal(runtime.detail(queuedId)?.clickBehavior, "details");
-    const chunk = runtime.attachment(queuedId, 0, 0, 1024);
+    assert.equal(sent[2]?.body, "Open Paseo to view this notification.");
+    assert.equal(runtime.detail(failedId)?.body, "A text notification");
+    assert.equal(runtime.detail(failedId)?.clickBehavior, "details");
+    const chunk = runtime.attachment(failedId, 0, 0, 1024);
     assert.equal(Buffer.from(chunk?.base64 ?? "", "base64").toString(), "%PDF-1.0");
     assert.equal(chunk?.done, true);
+
+    const acceptedReplay = await call("POST", path, ownerToken, {
+      ...event, eventKey: "attachment", title: "Third payload", body: "Third payload body",
+    });
+    assert.equal(acceptedReplay.body.id, failedId);
+    assert.equal(acceptedReplay.body.status, "accepted");
+    assert.equal(sent.length, 3);
+
+    await runtime.close();
+    runtime = undefined;
+    runtime = await startRuntime(directory, config, notifications);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal((await call("GET", `${path}/${id}`, ownerToken)).body.status, "opened");
+    assert.equal((await call("GET", `${path}/${failedId}`, ownerToken)).body.status, "accepted");
     assert.equal(sent.length, 3);
   } finally {
     await runtime?.close();
@@ -110,39 +152,61 @@ test("submission reaches the notification transport and survives restart", async
   }
 });
 
-test("restart recovery reaches later events when the first batch remains queued", { timeout: 12_000 }, async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "notify-delivery-backlog-"));
+test("an opened legacy record without acceptedAt is not repushed on replay", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "notify-opened-replay-"));
+  const socketPath = join(directory, "submit.sock");
+  const ownerToken = "fixture_opened_owner_token_for_test_only";
+  let attempts = 0;
   let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
-  t.after(async () => {
-    try { await runtime?.close(); }
-    finally { await rm(directory, { recursive: true, force: true }); }
-  });
 
-  const store = new EventStore(join(directory, "events.sqlite"));
-  let target: string;
-  try {
-    for (let i = 0; i < 101; i++) {
-      store.submit({
-        ownerId: "fixture", idempotencyKey: `backlog-${i}`, source: "fixture",
-        title: "Backlog", body: "Synthetic alert", severity: "info", occurredAt: "2026-01-01T00:00:00Z",
+  function call(data: unknown) {
+    return new Promise<{ status: number | undefined; body: Record<string, unknown> }>((resolve, reject) => {
+      const body = JSON.stringify(data);
+      const requestValue = request({ socketPath, path: "/v1/notifications", method: "POST", headers: {
+        authorization: `Bearer ${ownerToken}`,
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(body),
+      } }, (response) => {
+        let responseBody = "";
+        response.setEncoding("utf8").on("data", (chunk: string) => { responseBody += chunk; });
+        response.on("end", () => resolve({ status: response.statusCode, body: JSON.parse(responseBody) }));
       });
-    }
-    const ordered = store.listPending(101);
-    target = ordered[100]!.id;
-  } finally { store.close(); }
+      requestValue.on("error", reject);
+      requestValue.end(body);
+    });
+  }
 
-  const attempted = new Set<string>();
-  runtime = await startRuntime(directory, { tokens: {} }, {
-    async send(payload) {
-      assert.ok(payload.key);
-      attempted.add(payload.key);
-      return payload.key === target
-        ? { status: "sent", notificationId: "backlog-recovered" }
-        : { status: "rate_limited" };
-    },
-  });
-  const deadline = Date.now() + 8_000;
-  while (runtime.detail(target)?.status !== "accepted" && Date.now() < deadline) await delay(50);
-  assert.equal(runtime.detail(target)?.status, "accepted");
-  assert.equal(attempted.size, 101);
+  try {
+    const store = new EventStore(join(directory, "events.sqlite"));
+    let eventId: string;
+    try {
+      const opened = store.submit({
+        ownerId: "fixture", idempotencyKey: "opened-without-acceptance", source: "fixture",
+        title: "Original", body: "Original body", severity: "info", occurredAt: "2026-01-01T00:00:00Z",
+      });
+      eventId = opened.id;
+      store.markOpened(opened.ownerId, opened.id);
+    } finally {
+      store.close();
+    }
+
+    runtime = await startRuntime(directory, { socketPath, tokens: { fixture: ownerToken } }, {
+      async send() {
+        attempts++;
+        return { status: "sent", notificationId: "unexpected" };
+      },
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const replay = await call({
+      eventKey: "opened-without-acceptance", source: "fixture", title: "Changed", body: "Changed body",
+    });
+    assert.equal(replay.status, 201);
+    assert.equal(replay.body.id, eventId);
+    assert.equal(replay.body.status, "opened");
+    assert.equal(replay.body.acceptedAt, null);
+    assert.equal(attempts, 0);
+  } finally {
+    await runtime?.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
