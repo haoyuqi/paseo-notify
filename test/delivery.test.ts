@@ -6,9 +6,13 @@ const event = { id: "fixture-id", title: "Test", body: "Sample text", sensitive:
 
 test("sensitive pushes omit the original title and body", () => {
   const payload = pushPayload({ ...event, sensitive: true });
-  assert.equal(payload.title, "Paseo Notify");
-  assert.doesNotMatch(payload.body, /Sample text/);
-  assert.deepEqual(payload.data, { notificationId: event.id });
+  assert.deepEqual(payload, {
+    key: event.id,
+    title: "Paseo Notify",
+    body: "Open Paseo to view this notification.",
+    open: { type: "screen", screenId: "event-detail", params: { eventId: event.id } },
+    data: { notificationId: event.id },
+  });
 });
 
 test("pushes declare a detail destination so clients can open the event without a callback", () => {

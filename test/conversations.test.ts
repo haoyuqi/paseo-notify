@@ -27,3 +27,24 @@ test("reuses the persisted conversation without a provider call", async () => {
     async () => assert.fail("unexpected provider call"), () => assert.fail("unexpected save"));
   assert.equal(id, "existing");
 });
+
+test("retries with the same upstream creation key when local association fails", async () => {
+  const existing = new Map<string, { id: string }>();
+  const attempts: string[] = [];
+  const create = async ({ idempotencyKey }: { idempotencyKey: string }) => {
+    attempts.push(idempotencyKey);
+    const previous = existing.get(idempotencyKey);
+    if (previous) return previous;
+    const agent = { id: "created-agent" };
+    existing.set(idempotencyKey, agent);
+    return agent;
+  };
+  await assert.rejects(createConversations().start(event, config, create, () => {
+    throw new Error("Synthetic association write failure");
+  }), /association write failure/);
+  let associated: string | undefined;
+  const recovered = await createConversations().start(event, config, create, (id) => { associated = id; });
+  assert.equal(associated, recovered);
+  assert.deepEqual(attempts, ["paseo-notify:fixture", "paseo-notify:fixture"]);
+  assert.equal(existing.size, 1);
+});

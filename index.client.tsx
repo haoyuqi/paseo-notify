@@ -1,8 +1,6 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import type { RpcOutput } from "@getpaseo/plugin";
 import { EventDetailScreen } from "./client/event-detail";
-import { getNotificationTapAction } from "./client/notification-routing";
-import { eventDetailRpc, notificationOpenedRpc } from "./shared/rpc";
+import { handleNotificationOpen } from "./client/notification-open";
 
 export default function contribute(client: PluginClientContext) {
   client.addScreen({
@@ -11,28 +9,7 @@ export default function contribute(client: PluginClientContext) {
     Component: EventDetailScreen,
   });
 
-  client.onNotificationOpen(async ({ event, rpc, navigation, openScreen }) => {
-    const eventId = event.data?.notificationId;
-    if (typeof eventId !== "string") return;
-
-    try {
-      await rpc(notificationOpenedRpc, { eventId });
-    } catch { /* Continue to the detail screen if the opened status could not be recorded. */ }
-
-    let detail: RpcOutput<typeof eventDetailRpc> | undefined;
-    try { detail = await rpc(eventDetailRpc, { eventId }); } catch { /* The screen shows the load error. */ }
-
-    const action = detail ? getNotificationTapAction(detail) : { kind: "show-details" as const };
-    if (action.kind === "open-agent") {
-      navigation.openAgent({ agentId: action.agentId });
-      return;
-    }
-
-    openScreen({
-      screenId: "event-detail",
-      params: { eventId },
-    });
-  });
+  client.onNotificationOpen(handleNotificationOpen);
 
   return () => {};
 }

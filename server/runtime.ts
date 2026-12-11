@@ -1,22 +1,14 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, openSync, closeSync, readSync, statSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { mkdirSync, openSync, closeSync, readSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { PluginNotifications } from "@getpaseo/plugin/server";
 import { requirePrivateDirectory, type NotifyConfig } from "./config.ts";
-import { createConversations, resolveConversation } from "./conversations.ts";
+import { createConversations, isConversationDirectory, resolveConversation } from "./conversations.ts";
 import { createDelivery } from "./delivery.ts";
 import { decodeAttachment, eventInputSchema } from "./event-input.ts";
 import { EventStore, type StoredEvent } from "./event-store.ts";
 import { sweepRetention } from "./retention.ts";
 import { HttpError, startSubmissionServer } from "./submit-server.ts";
-
-function isConversationDirectory(path: string): boolean {
-  try {
-    return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
-  } catch {
-    return false;
-  }
-}
 
 function status(event: StoredEvent) {
   return {
@@ -39,8 +31,13 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
     if (event) store.markAccepted(event.ownerId, id);
   });
 
+  const batchSize = 100;
+  let deliveryCursor: Pick<StoredEvent, "createdAt" | "id"> | undefined;
   function deliverPending() {
-    for (const event of store.listPending()) void delivery.deliver(event);
+    const batch = store.listPending(batchSize, deliveryCursor);
+    const last = batch.at(-1);
+    deliveryCursor = batch.length === batchSize && last ? { createdAt: last.createdAt, id: last.id } : undefined;
+    for (const event of batch) void delivery.deliver(event);
   }
 
   let socket: Awaited<ReturnType<typeof startSubmissionServer>>;
