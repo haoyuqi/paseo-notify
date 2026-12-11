@@ -1,0 +1,40 @@
+name: Daily full test
+
+on:
+  schedule:
+    - cron: "23 17 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-full-test-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  full-suite:
+    name: Full notification acceptance
+    uses: ./.github/workflows/ci.yml
+
+  newest-paseo:
+    name: Latest Paseo compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm ci
+      - name: Check latest released Paseo daemon
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PASEO_NOTIFY_TEST_CLI_VERSION="$(npm view @getpaseo/cli@latest version)"
+          bash test/run-isolated-daemon.sh
