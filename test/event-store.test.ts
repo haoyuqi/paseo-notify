@@ -213,3 +213,39 @@ test('expanded metadata survives restart and idempotent replay', () => {
     }
   });
 });
+
+test('upgrading a database from before per-event options preserves existing notifications', () => {
+  withDatabase((path) => {
+    const original = new EventStore(path);
+    const saved = original.submit({ ...fixture('previous-release'), clickBehavior: 'conversation' });
+    original.markAccepted(saved.ownerId, saved.id);
+    original.associateConversation(saved.ownerId, saved.id, 'existing-agent');
+    original.close();
+
+    const legacy = new DatabaseSync(path);
+    try {
+      legacy.exec('ALTER TABLE events DROP COLUMN conversation_options');
+    } finally {
+      legacy.close();
+    }
+
+    const upgraded = new EventStore(path);
+    try {
+      const existing = upgraded.get(saved.ownerId, saved.id);
+      assert.equal(existing?.conversationId, 'existing-agent');
+      assert.equal(existing?.status, 'accepted');
+      assert.equal(existing?.clickBehavior, 'conversation');
+      assert.deepEqual(existing?.conversationOptions, {});
+      const next = upgraded.submit({
+        ...fixture('previous-release', 'next'),
+        clickBehavior: 'conversation',
+        conversationOptions: { project: 'reports', thinkingOptionId: 'medium' },
+      });
+      assert.deepEqual(upgraded.getById(next.id)?.conversationOptions, {
+        project: 'reports', thinkingOptionId: 'medium',
+      });
+    } finally {
+      upgraded.close();
+    }
+  });
+});

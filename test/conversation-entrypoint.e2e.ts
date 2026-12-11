@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,14 +17,20 @@ test("the plugin entrypoint requires confirmation and reuses the Agent after res
   const home = await mkdtemp(join(tmpdir(), "notify-conversation-"));
   const directory = join(home, "paseo-notify");
   const socketPath = join(directory, "submit.sock");
+  const project = join(home, "reports");
   const token = "fixture_owner_token_for_test_only";
   const agentId = "fixture-existing-agent";
   let attempts = 0;
   let providerError = true;
   let cleanup: ReturnType<typeof contribute> | undefined;
   const previousHome = process.env.PASEO_HOME;
+  async function stop() {
+    const stopPlugin = cleanup;
+    cleanup = undefined;
+    await stopPlugin?.();
+  }
   t.after(async () => {
-    try { await cleanup?.(); }
+    try { await stop(); }
     finally {
       if (previousHome === undefined) delete process.env.PASEO_HOME;
       else process.env.PASEO_HOME = previousHome;
@@ -33,13 +39,18 @@ test("the plugin entrypoint requires confirmation and reuses the Agent after res
   });
 
   await mkdir(directory, { mode: 0o700 });
-  await writeFile(join(directory, "config.json"), JSON.stringify({
-    tokens: { fixture: token }, conversation: { cwd: directory, provider: "fixture/default" },
+  await mkdir(project, { mode: 0o700 });
+  const baseConfig = { tokens: { fixture: token }, conversation: { cwd: directory, provider: "fixture/default" } };
+  const fullConfig = {
+    ...baseConfig,
     conversationOverrides: {
-      projects: { reports: home },
+      projects: { reports: project },
       models: { "fixture/model": { modeIds: ["review"], thinkingOptionIds: ["low"] } },
     },
-  }), { mode: 0o600 });
+  };
+  const writeConfig = (config: typeof baseConfig) =>
+    writeFile(join(directory, "config.json"), JSON.stringify(config), { mode: 0o600 });
+  await writeConfig(fullConfig);
   process.env.PASEO_HOME = home;
 
   function boot() {
@@ -57,7 +68,7 @@ test("the plugin entrypoint requires confirmation and reuses the Agent after res
           agents: {
             async create(options: { cwd: string; config: { provider: string; modeId?: string; thinkingOptionId?: string }; idempotencyKey: string; prompt: string }) {
               attempts++;
-              assert.equal(options.cwd, home);
+              assert.equal(options.cwd, project);
               assert.deepEqual(options.config, { provider: "fixture/model", modeId: "review", thinkingOptionId: "low" });
               assert.match(options.idempotencyKey, /^paseo-notify:/);
               assert.match(options.prompt, /Source: fixture\nOccurred at: 2026-01-01T00:00:00Z/);
@@ -105,6 +116,22 @@ test("the plugin entrypoint requires confirmation and reuses the Agent after res
   assert.equal(attempts, 0);
 
   const confirmed = { eventId, confirmed: true };
+  const movedProject = join(home, "reports-moved");
+  await rename(project, movedProject);
+  await assert.rejects(invoke(startConversationRpc, confirmed), /Conversation workspace or model is unavailable/);
+  assert.equal(attempts, 0);
+  await rename(movedProject, project);
+
+  await stop();
+  await writeConfig(baseConfig);
+  invoke = boot();
+  await assert.rejects(invoke(startConversationRpc, confirmed), /Conversation workspace or model is unavailable/);
+  assert.equal(attempts, 0);
+  assert.equal((await detail()).conversationId, null);
+
+  await stop();
+  await writeConfig(fullConfig);
+  invoke = boot();
   await assert.rejects(invoke(startConversationRpc, confirmed), /Could not start the conversation/);
   assert.equal((await detail()).conversationId, null);
 
@@ -116,7 +143,7 @@ test("the plugin entrypoint requires confirmation and reuses the Agent after res
   assert.equal(attempts, 2);
   assert.ok(replies.every((reply) => startConversationRpc.output.parse(reply).conversationId === agentId));
 
-  await cleanup?.();
+  await stop();
   invoke = boot();
   assert.deepEqual(getNotificationTapAction(await detail()), { kind: "open-agent", agentId });
   assert.deepEqual(await invoke(startConversationRpc, confirmed), { eventId, conversationId: agentId, reused: true });

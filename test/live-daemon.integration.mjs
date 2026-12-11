@@ -117,8 +117,9 @@ test("the isolated Paseo daemon accepts text, returns attachments, and restores 
     await client.close();
   }
 
-  const command = process.env.CI === "true" ? "npm" : "paseo";
-  const prefix = command === "npm" ? ["exec", "--yes", "--package", "@getpaseo/cli@0.20.3", "--", "paseo"] : [];
+  const cliVersion = process.env.PASEO_NOTIFY_TEST_CLI_VERSION;
+  const command = cliVersion ? "npm" : "paseo";
+  const prefix = cliVersion ? ["exec", "--yes", "--package", `@getpaseo/cli@${cliVersion}`, "--", "paseo"] : [];
   await promisify(execFile)(command, [...prefix, "daemon", "restart", "--home", home, "--timeout", "45"], { timeout: 60_000 });
 
   const reconnected = connectClient();

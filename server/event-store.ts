@@ -140,14 +140,18 @@ export class EventStore {
   }
 
   /** Return events without daemon acceptance in creation order for delivery recovery. */
-  listPending(limit = 100): StoredEvent[] {
+  listPending(limit = 100, after?: Pick<StoredEvent, 'createdAt' | 'id'>): StoredEvent[] {
     if (!Number.isInteger(limit) || limit < 0) {
       throw new RangeError('limit must be a non-negative integer');
     }
-    const rows = this.database.prepare(`
-      SELECT * FROM events WHERE accepted_at IS NULL
-      ORDER BY created_at, id LIMIT ?
-    `).all(limit);
+    const rows = after
+      ? this.database.prepare(`
+          SELECT * FROM events WHERE accepted_at IS NULL AND (created_at, id) > (?, ?)
+          ORDER BY created_at, id LIMIT ?
+        `).all(after.createdAt, after.id, limit)
+      : this.database.prepare(`
+          SELECT * FROM events WHERE accepted_at IS NULL ORDER BY created_at, id LIMIT ?
+        `).all(limit);
     return rows.map((row) => this.toEvent(row));
   }
 

@@ -1,5 +1,14 @@
+import { statSync } from "node:fs";
 import type { NotifyConfig } from "./config.ts";
 import type { ConversationOverrides } from "./event-input.ts";
+
+export function isConversationDirectory(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+  } catch {
+    return false;
+  }
+}
 
 export function resolveConversation(config: NotifyConfig, request: ConversationOverrides) {
   const defaults = config.conversation;
