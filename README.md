@@ -2,149 +2,119 @@
 
 [简体中文](README.zh-CN.md)
 
-Send your own notifications through [Paseo](https://paseo.sh/). Scripts, scheduled jobs, and services submit a title and message through a local API. Paseo delivers the notification to your paired clients.
+Get a notification on your paired Paseo devices when a script or scheduled job needs attention. Tap to read the full message. If the alert includes a conversation prompt, you can start an Agent conversation with the event details.
 
-Tap a notification to read the full message. The caller can also make a notification offer to open an Agent conversation with the event context. You confirm before Paseo starts the conversation.
+## Install on the machine running Paseo
 
-## First-time setup
+You need a running Paseo daemon (0.20.3 or later) with plugins enabled, Node.js 22.18 or later, and curl. Pair a device and allow notifications.
 
-Run this once as the daemon user in the shell you will use for the example below. Set `PASEO_HOME` to the intended daemon home. The command creates a private config and fails if the file already exists.
+Run the commands below as the daemon user from the root of your Paseo Notify checkout. If your daemon uses a directory other than `~/.paseo`, set `PASEO_HOME` to its absolute path first.
+
+The first run creates a private configuration with a random token for a caller named `backup`. If you already have a configuration, keep it and use your own caller name in the next example.
 
 ```sh
 export PASEO_HOME="${PASEO_HOME:-$HOME/.paseo}"
-NOTIFY_TOKEN=$(node -p 'require("node:crypto").randomBytes(32).toString("base64url")')
-NOTIFY_TOKEN="$NOTIFY_TOKEN" node --input-type=module <<'JS'
+node --input-type=module <<'JS'
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+
 const dir = join(process.env.PASEO_HOME, 'paseo-notify');
 mkdirSync(dir, { recursive: true, mode: 0o700 });
-writeFileSync(join(dir, 'config.json'), JSON.stringify({
-  tokens: { backup: process.env.NOTIFY_TOKEN }
-}), { flag: 'wx', mode: 0o600 });
+const tokens = { backup: randomBytes(32).toString('base64url') };
+writeFileSync(join(dir, 'config.json'), JSON.stringify({ tokens }, null, 2), {
+  flag: 'wx', mode: 0o600
+});
 JS
-```
 
-Install the release checkout into the target daemon after enabling plugins:
-
-```sh
 paseo plugin install "$PWD" --home "$PASEO_HOME"
 ```
 
-## Send a notification
+## Send a test alert
 
-### Send your first notification
-
-Run these examples on the Paseo host. Set `NOTIFY_TOKEN` to your caller token. If your daemon uses a custom home or socket path, set `NOTIFY_SOCKET` to that socket.
+In the same shell, run the following example. The request travels over a local Unix socket. You can also run it from an SSH session on this machine.
 
 ```sh
-NOTIFY_SOCKET="${NOTIFY_SOCKET:-${PASEO_HOME:-$HOME/.paseo}/paseo-notify/submit.sock}"
+NOTIFY_DIR="$PASEO_HOME/paseo-notify"
+NOTIFY_TOKEN=$(node -p 'require(process.argv[1]).tokens.backup' "$NOTIFY_DIR/config.json")
+NOTIFY_URL=http://localhost/v1/notifications
 
 notify() {
-  curl --silent --show-error --fail-with-body --unix-socket "$NOTIFY_SOCKET" \
-    --header "Authorization: Bearer $NOTIFY_TOKEN" "$@"
+  printf 'Authorization: Bearer %s\n' "$NOTIFY_TOKEN" |
+    curl --silent --show-error --write-out '\nHTTP %{http_code}\n' --unix-socket "$NOTIFY_DIR/submit.sock" \
+      --header @- --header 'Content-Type: application/json' "$@"
 }
-NOTIFY_URL=http://localhost/v1/notifications
 
 EVENT_KEY=$(node -p 'require("node:crypto").randomUUID()')
 PAYLOAD=$(cat <<JSON
 {
   "eventKey": "$EVENT_KEY",
-  "source": "backup-script",
+  "source": "backup",
   "title": "Backup failed",
-  "body": "The nightly database backup exited with status 1.",
+  "body": "The database backup stopped because the disk is full.",
   "severity": "error"
 }
 JSON
 )
-
-RESPONSE=$(notify --header 'Content-Type: application/json' --data "$PAYLOAD" "$NOTIFY_URL")
-printf '%s\n' "$RESPONSE"
-NOTIFICATION_ID=$(printf '%s' "$RESPONSE" | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).id')
+notify "$NOTIFY_URL" --data "$PAYLOAD"
 ```
 
-### Retry and check status
-
-A successful POST returns HTTP `201` with `id`, `status`, `acceptedAt`, and `openedAt`. Open the notification on your paired device, then query its status. The second command below retries the original submission.
+A successful request returns HTTP `201` with an `id`. Tap the alert on your device, then replace `NOTIFICATION_ID` below with that ID to see when it was opened.
 
 ```sh
-notify "$NOTIFY_URL/$NOTIFICATION_ID"
-printf '\n'
-notify --header 'Content-Type: application/json' --data "$PAYLOAD" "$NOTIFY_URL"
-printf '\n'
+notify "$NOTIFY_URL/NOTIFICATION_ID"
 ```
 
-Use a stable `eventKey` for one event when integrating a script, such as a backup run ID. If Paseo cannot accept the send request, the POST returns HTTP `503` with `delivery_failed`. Retry from the caller with the same token and `eventKey` to send the original message. If the event was already accepted or opened, the retry returns its existing ID and status. To send a new notification, use a new key. Use the same caller token to look up its status.
-
-| Status | Meaning |
+| Status | What happened |
 | --- | --- |
-| `failed` | An event was saved without confirmed acceptance by the Paseo daemon. |
-| `accepted` | The Paseo daemon accepted the send request. Receipt on an individual device is unconfirmed. |
-| `opened` | A Paseo client reported opening the event. |
+| `accepted` | Paseo accepted the request at `acceptedAt`. Device delivery is unconfirmed. |
+| `opened` | A client reported the first open at `openedAt`. |
+| `failed` | The plugin saved the event and has yet to confirm acceptance. |
 
-### Request fields and errors
+### Retry a failed send
 
-Every submission requires `eventKey`, `source`, `title`, and `body`. Optional fields include `severity` (`info` by default, or `warning`, `error`, `critical`), `occurredAt` (ISO 8601 with a time zone, defaults to server submission time), and `sensitive` (`false` by default). Missing or incorrect tokens return `401`. Looking up an unknown ID or an ID belonging to another caller returns `404`.
+If you get `503 delivery_failed` or lose the response, run `notify "$NOTIFY_URL" --data "$PAYLOAD"` again. The plugin retries only when you ask it to. With the same caller and `eventKey`, it sends the original saved message or returns the existing status if already accepted or opened.
 
-### Open an Agent conversation
+In a scheduled job, use the job run ID as `eventKey`. Keep that ID across retries and choose a new one for the next run.
 
-The default `clickBehavior: "details"` opens the notification details. With `clickBehavior: "conversation"`, tapping shows a confirmation. After confirmation, Paseo starts an Agent conversation using the event source, timestamp, and body. Opening the notification again returns to the associated conversation once it has been created.
+## Choose what happens on tap
 
-For the example below, use a project alias and model allowed by the daemon. If the daemon already has a default project and model, send only `"clickBehavior": "conversation"` and omit the `conversation` object.
+By default, tapping shows the message, source, severity and local time. To offer an Agent conversation, merge the following settings into `$PASEO_HOME/paseo-notify/config.json` alongside `tokens`. Use an existing working directory and a model available to your daemon.
 
-Send a backup timeout notification that offers to open a conversation.
-
-```sh
-EVENT_KEY=$(node -p 'require("node:crypto").randomUUID()')
-notify --header 'Content-Type: application/json' --data-binary @- "$NOTIFY_URL" <<JSON
+```json
 {
-  "eventKey": "$EVENT_KEY",
-  "source": "backup-script",
-  "title": "Backup timed out",
-  "body": "The backup did not finish within 30 minutes.",
-  "severity": "warning",
-  "clickBehavior": "conversation",
   "conversation": {
-    "project": "backups",
-    "provider": "codex/gpt-5.5",
-    "modeId": "standard",
-    "thinkingOptionId": "medium"
+    "cwd": "/srv/backups",
+    "provider": "codex/gpt-5.5"
   }
 }
-JSON
 ```
 
-All four request options are optional. Omit the entire `conversation` object to use the server defaults.
-
-| Option | Default and validation |
-| --- | --- |
-| `project` | Uses the configured `conversation.cwd`. An explicit value must be an alias in `conversationOverrides.projects`, and the resolved directory must exist on the daemon host. |
-| `provider` | Uses the configured `conversation.provider`. An explicit model must match the default or appear in `conversationOverrides.models`. |
-| `modeId` | Uses the configured default mode for the default model, if set. Explicit values must match that default or be allowed for the selected model. |
-| `thinkingOptionId` | Uses the configured default thinking option for the default model, if set. Explicit values must match that default or be allowed for the selected model. |
-
-If a mode or thinking option is omitted and there is no applicable plugin default, Paseo handles the choice. An unlisted project or model, a disallowed option, a missing resolved directory or model, or conversation options sent with `clickBehavior: "details"` causes HTTP `400` with `invalid_conversation_options`. Malformed fields return `400` with `invalid_notification`. Rejected submissions are neither saved nor sent. These checks cover plugin configuration. Paseo must still be able to start the selected model when you confirm.
-
-To check validation, submit a request with an unconfigured project alias. This returns HTTP `400`.
+Reload the plugin after editing the file.
 
 ```sh
-EVENT_KEY=$(node -p 'require("node:crypto").randomUUID()')
-notify --include --header 'Content-Type: application/json' --data-binary @- "$NOTIFY_URL" <<JSON
-{
-  "eventKey": "$EVENT_KEY",
-  "source": "backup-script",
-  "title": "Validation test",
-  "body": "This request uses an unconfigured project alias.",
-  "clickBehavior": "conversation",
-  "conversation": { "project": "unknown-project" }
-}
-JSON
+paseo plugin reload paseo-notify --home "$PASEO_HOME"
 ```
 
-## Data and privacy
+Add `"clickBehavior": "conversation"` to a **new** notification. Tap **Confirm and start** to share the source, occurrence time and body with the selected model provider. **Cancel** returns to the details. You can choose **Start conversation** later. Once a conversation exists, tapping the notification again opens it.
 
-- The full text and status are stored in `$PASEO_HOME/paseo-notify/events.sqlite`. A push includes the title, a short text preview, and an event ID. Set `"sensitive": true` to use a generic title and preview.
-- Once you confirm a conversation, the event context is sent to the selected model provider.
-- The plugin clears events with a recorded acceptance 30 days after first acceptance by default. Set `retentionDays` to an integer from 1 to 365 in the plugin's `config.json` and reload to change this.
-- Keep caller tokens private. If the socket is missing, verify the selected daemon home and inspect `paseo plugin logs paseo-notify --home "$PASEO_HOME"`.
+To select a different workspace or model per event, see the [allowed projects, models and options](docs/code-map.md#state-and-configuration).
 
-[MIT License](LICENSE)
+## Connect your own script
+
+Send JSON to `POST /v1/notifications` with a bearer token. Use `GET /v1/notifications/{id}` with the same caller to read the status. Give each caller its own token. An invalid token returns `401`. An unknown ID or one belonging to another caller returns `404`.
+
+| Field | What to send |
+| --- | --- |
+| `eventKey`, `source` | Required. A unique key for the event and the name of the reporting service, up to 128 characters each. |
+| `title`, `body` | Required. Up to 160 and 32,768 characters respectively. |
+| `severity` | `info` (default), `warning`, `error` or `critical`. |
+| `occurredAt` | ISO 8601 timestamp with a time zone. Defaults to submission time. |
+| `sensitive` | Set to `true` for a generic push alert. By default the push shows the title and up to 120 characters of the body. |
+| `clickBehavior` | `details` (default) or `conversation`. |
+| `conversation` | For conversation mode, optional `project`, `provider`, `modeId` and `thinkingOptionId` subject to server settings. |
+| `attachments` | Up to two objects with `name`, `mime` and `base64`. PNG, JPEG or PDF, up to 4 MiB each. PDF preview is available on the web only. |
+
+Invalid fields or unavailable conversation settings return `400`. The entire JSON request must fit within 12 MiB (`413` if exceeded).
+
+The daemon stores full messages and attachments in `$PASEO_HOME/paseo-notify/`. Paired clients can read the details of sensitive alerts too. The default retention period is 30 days from first acceptance. Set `retentionDays` to 1–365 in `config.json` to change it. Events awaiting acceptance stay available for retry.
