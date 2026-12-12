@@ -4,10 +4,12 @@
 
 | Path | Responsibility |
 | --- | --- |
-| `paseo-plugin.json` | Declares the plugin ID and minimum Paseo version, 0.20.3. |
+| `paseo-plugin.json` | Declares the plugin ID, minimum Paseo version (0.20.3), localized descriptions and screenshot paths. |
 | `index.server.ts` | Loads config from the daemon home, starts the runtime, and registers the Paseo RPC handlers. |
 | `index.client.tsx` | Registers the notification detail screen and the notification-open handler. |
 | `shared/rpc.ts` | Defines the typed RPCs for event detail, opening status, conversation creation, and attachment chunks. |
+
+The plugin catalog uses [OVERVIEW.md](../OVERVIEW.md) and [OVERVIEW.zh-CN.md](../OVERVIEW.zh-CN.md) for its English and Simplified Chinese listings. The package includes both files and the screenshots in `assets/`.
 
 ## Submitting and delivering notifications
 
