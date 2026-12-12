@@ -84,10 +84,11 @@ test('purge removes only accepted events strictly older than cutoff and hashes r
       store.markAccepted('owner', boundary.id);
       store.markAccepted('owner', recent.id);
 
-      database.prepare('UPDATE events SET created_at = ? WHERE id = ?').run('2000-01-01T00:00:00.000Z', expired.id);
-      database.prepare('UPDATE events SET created_at = ? WHERE id = ?').run('2010-01-01T00:00:00.000Z', boundary.id);
-      database.prepare('UPDATE events SET created_at = ? WHERE id = ?').run('2020-01-01T00:00:00.000Z', recent.id);
-      database.prepare('UPDATE events SET created_at = ? WHERE id = ?').run('2000-01-01T00:00:00.000Z', pending.id);
+      database.exec("UPDATE events SET created_at = '2000-01-01T00:00:00.000Z'");
+      const setAcceptance = database.prepare('UPDATE events SET accepted_at = ? WHERE id = ?');
+      setAcceptance.run('2001-01-01T00:00:00.000Z', expired.id);
+      setAcceptance.run('2010-01-01T00:00:00.000Z', boundary.id);
+      setAcceptance.run('2020-01-01T00:00:00.000Z', recent.id);
 
       store.purgeExpired('2010-01-01T00:00:00.000Z');
       assert.equal(store.getById(expired.id), undefined);

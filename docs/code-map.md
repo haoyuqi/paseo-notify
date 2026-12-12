@@ -33,7 +33,7 @@ The runtime also supports attachment storage and retrieval. The server validates
 | --- | --- |
 | `tokens` | Caller IDs mapped to distinct bearer tokens, each 32–128 URL-safe characters. |
 | `socketPath` | Optional absolute path for the submission socket. Keep it short enough for the platform. |
-| `retentionDays` | Optional integer from 1 to 365, default 30. [`server/retention.ts`](../server/retention.ts) sweeps daemon-accepted events at startup and hourly. The cutoff uses the event's creation time. Failed records remain available for explicit replay. |
+| `retentionDays` | Optional integer from 1 to 365, default 30. [`server/retention.ts`](../server/retention.ts) sweeps daemon-accepted events at startup and hourly. The cutoff uses the event's first acceptance time. Failed records remain available for explicit replay. |
 | `conversation` | Optional default `cwd`, Paseo `provider/model` ID, `modeId`, and `thinkingOptionId`. |
 | `conversationOverrides` | Optional project aliases mapped to absolute paths, and allowed model IDs mapped to permitted modes and thinking options. A model change drops the previous model's mode and thinking defaults. |
 

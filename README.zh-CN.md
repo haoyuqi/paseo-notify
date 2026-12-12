@@ -2,125 +2,119 @@
 
 [English](README.md)
 
-通过 [Paseo](https://paseo.sh/) 发送你自己的通知。脚本、定时任务和服务通过本机 API 提交标题和正文，由 Paseo 把通知送到已配对的客户端。
+备份失败、定时任务超时，脚本可以通过 Paseo 把消息发到已配对的手机或电脑上。点开通知就能看完整正文。需要排查时，也可以让这条通知带上对话入口，确认后和 Agent 一起排查。
 
-点开通知即可阅读完整正文。调用方也可以为某条通知启用对话入口，你确认后，Paseo 会带着事件上下文开启 Agent 对话。
+## 在运行 Paseo 的主机上安装
 
-## 发送自定义通知
+准备好运行中的 Paseo daemon（0.20.3 或更高版本），启用插件，配对设备并允许接收通知。下面的命令需要 Node.js 22.18 或更高版本和 curl。
 
-### 发送第一条通知
+用运行 daemon 的账号进入 Paseo Notify 源码根目录。如果实例目录与默认的 `~/.paseo` 不同，先把 `PASEO_HOME` 设为实际的绝对路径。
 
-在运行 Paseo 的主机上执行示例。先把 `NOTIFY_TOKEN` 设为你的调用令牌。如果 daemon 使用了自定义主目录或 socket 路径，将 `NOTIFY_SOCKET` 设为实际路径。
+首次安装时，下面的命令会创建只有当前用户能读写的配置文件，并为名叫 `backup` 的调用方生成随机令牌。已有配置时可跳过创建步骤，发送示例中的 `backup` 也要换成自己的调用方名称。
 
 ```sh
-NOTIFY_SOCKET="${NOTIFY_SOCKET:-${PASEO_HOME:-$HOME/.paseo}/paseo-notify/submit.sock}"
+export PASEO_HOME="${PASEO_HOME:-$HOME/.paseo}"
+node --input-type=module <<'JS'
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const dir = join(process.env.PASEO_HOME, 'paseo-notify');
+mkdirSync(dir, { recursive: true, mode: 0o700 });
+const tokens = { backup: randomBytes(32).toString('base64url') };
+writeFileSync(join(dir, 'config.json'), JSON.stringify({ tokens }, null, 2), {
+  flag: 'wx', mode: 0o600
+});
+JS
+
+paseo plugin install "$PWD" --home "$PASEO_HOME"
+```
+
+## 发一条测试通知
+
+在同一个终端里运行下面的例子。脚本通过本机 Unix socket 提交消息。如果你在另一台电脑上，也可以先用 SSH 登录这台主机再执行。
+
+```sh
+NOTIFY_DIR="$PASEO_HOME/paseo-notify"
+NOTIFY_TOKEN=$(node -p 'require(process.argv[1]).tokens.backup' "$NOTIFY_DIR/config.json")
+NOTIFY_URL=http://localhost/v1/notifications
 
 notify() {
-  curl --silent --show-error --fail-with-body --unix-socket "$NOTIFY_SOCKET" \
-    --header "Authorization: Bearer $NOTIFY_TOKEN" "$@"
+  printf 'Authorization: Bearer %s\n' "$NOTIFY_TOKEN" |
+    curl --silent --show-error --write-out '\nHTTP %{http_code}\n' --unix-socket "$NOTIFY_DIR/submit.sock" \
+      --header @- --header 'Content-Type: application/json' "$@"
 }
-NOTIFY_URL=http://localhost/v1/notifications
 
 EVENT_KEY=$(node -p 'require("node:crypto").randomUUID()')
 PAYLOAD=$(cat <<JSON
 {
   "eventKey": "$EVENT_KEY",
-  "source": "backup-script",
+  "source": "backup",
   "title": "Backup failed",
-  "body": "The nightly database backup exited with status 1.",
+  "body": "The database backup stopped because the disk is full.",
   "severity": "error"
 }
 JSON
 )
-
-RESPONSE=$(notify --header 'Content-Type: application/json' --data "$PAYLOAD" "$NOTIFY_URL")
-printf '%s\n' "$RESPONSE"
-NOTIFICATION_ID=$(printf '%s' "$RESPONSE" | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).id')
+notify "$NOTIFY_URL" --data "$PAYLOAD"
 ```
 
-### 重试与查询状态
-
-POST 成功时返回 HTTP `201`，响应包含 `id`、`status`、`acceptedAt` 和 `openedAt`。在已配对设备上打开通知后，可以查询状态。下方第二条请求会重试原来的提交。
+提交成功会返回 HTTP `201` 和通知的 `id`。在设备上点开这条通知，再把下面的 `NOTIFICATION_ID` 换成刚才收到的 `id`，就能查到首次打开时间。
 
 ```sh
-notify "$NOTIFY_URL/$NOTIFICATION_ID"
-printf '\n'
-notify --header 'Content-Type: application/json' --data "$PAYLOAD" "$NOTIFY_URL"
-printf '\n'
+notify "$NOTIFY_URL/NOTIFICATION_ID"
 ```
-
-接入脚本时，为同一事件使用固定的 `eventKey`，例如备份任务的运行 ID。如果 Paseo 未能接受发送请求，POST 返回 HTTP `503` 和 `delivery_failed`。调用方可以用原来的令牌和 `eventKey` 重试，仍发送首次提交的正文。如果通知已经被接受或打开，重试会返回原来的 ID 和状态。发送新通知时使用新键。查询状态时使用提交时的调用方令牌。
 
 | 状态 | 含义 |
 | --- | --- |
-| `failed` | 事件已保存，尚未记录到 Paseo daemon 接受发送请求。 |
-| `accepted` | Paseo daemon 已接受发送请求。此时尚无单台设备的收件确认。 |
-| `opened` | 有 Paseo 客户端报告已打开事件。 |
+| `accepted` | Paseo 在 `acceptedAt` 接受了发送请求。设备是否收到提醒仍未知。 |
+| `opened` | 客户端已上报打开操作，`openedAt` 记录首次打开时间。 |
+| `failed` | 事件已保存，插件尚未确认 Paseo 接受了请求。 |
 
-### 请求字段与错误
+### 发送失败后怎么重试
 
-每次提交都需要 `eventKey`、`source`、`title` 和 `body`。可选字段包括 `severity`（默认 `info`，也可选 `warning`、`error`、`critical`）、`occurredAt`（带时区的 ISO 8601 时间，默认使用服务器收到提交的时间）和 `sensitive`（默认 `false`）。令牌缺失或不正确时返回 `401`。查询不存在或属于其他调用方的 ID 时返回 `404`。
+如果收到 `503 delivery_failed`，或连接中断没拿到响应，再执行一次 `notify "$NOTIFY_URL" --data "$PAYLOAD"`。插件只在调用方重试时补发。用同一调用方和同一个 `eventKey` 重试，插件会发送最初保存的消息。已经接受或打开的通知会直接返回原来的 ID 和当前状态。
 
-### 从通知开启 Agent 对话
+接入定时任务时，可以把每次运行的任务编号用作 `eventKey`。本次任务重试时沿用这个编号，下一次运行再换新编号。
 
-默认的 `clickBehavior: "details"` 会打开通知详情。设置为 `clickBehavior: "conversation"` 时，点开通知会先显示确认界面。确认后，Paseo 会使用事件来源、发生时间和正文开启 Agent 对话。对话创建后，再次点开同一通知会回到已关联的对话。
+## 点开通知后开始对话
 
-下方示例使用 daemon 已允许的工作区别名和模型。如果 daemon 已配置默认工作区和模型，只传 `"clickBehavior": "conversation"` 即可省略 `conversation` 对象。
+默认情况下，点开通知会看到正文、来源、级别和本地时间。要让通知提供对话入口，在 `$PASEO_HOME/paseo-notify/config.json` 中添加下面的 `conversation` 字段，与 `tokens` 同级。把示例路径换成主机上已有的工作目录，模型换成当前实例可用的模型。
 
-发送一条可开启对话的备份超时通知。
-
-```sh
-EVENT_KEY=$(node -p 'require("node:crypto").randomUUID()')
-notify --header 'Content-Type: application/json' --data-binary @- "$NOTIFY_URL" <<JSON
+```json
 {
-  "eventKey": "$EVENT_KEY",
-  "source": "backup-script",
-  "title": "Backup timed out",
-  "body": "The backup did not finish within 30 minutes.",
-  "severity": "warning",
-  "clickBehavior": "conversation",
   "conversation": {
-    "project": "backups",
-    "provider": "codex/gpt-5.5",
-    "modeId": "standard",
-    "thinkingOptionId": "medium"
+    "cwd": "/srv/backups",
+    "provider": "codex/gpt-5.5"
   }
 }
-JSON
 ```
 
-请求中的四项覆盖参数都可省略。省略整个 `conversation` 对象时使用服务器配置的默认值。
-
-| 参数 | 默认值和校验 |
-| --- | --- |
-| `project` | 默认使用 `conversation.cwd`。显式传入时必须使用 `conversationOverrides.projects` 中的别名，且解析后的目录必须存在于 daemon 主机。 |
-| `provider` | 默认使用 `conversation.provider`。显式传入的模型必须是默认模型或列在 `conversationOverrides.models` 中。 |
-| `modeId` | 使用为默认模型配置的默认模式（如有）。显式传入时，必须匹配该默认模式或在所选模型的允许列表中。 |
-| `thinkingOptionId` | 使用为默认模型配置的默认推理选项（如有）。显式传入时，必须匹配该默认选项或在所选模型的允许列表中。 |
-
-省略模式或推理选项且插件没有适用的默认值时，由 Paseo 决定。传入未列出的项目或模型、不允许的选项、无法解析到存在的目录或模型，或在 `clickBehavior: "details"` 下传入对话选项，都会返回 HTTP `400` 和 `invalid_conversation_options`。字段格式错误会返回 `400` 和 `invalid_notification`。被拒绝的提交不会写入数据库，也不会发送通知。这些检查以插件配置为准，确认后创建对话仍需要 Paseo 能启动所选模型。
-
-可以提交一个未配置的项目别名来验证参数检查。这条请求会返回 HTTP `400`。
+保存后重载插件。
 
 ```sh
-EVENT_KEY=$(node -p 'require("node:crypto").randomUUID()')
-notify --include --header 'Content-Type: application/json' --data-binary @- "$NOTIFY_URL" <<JSON
-{
-  "eventKey": "$EVENT_KEY",
-  "source": "backup-script",
-  "title": "Validation test",
-  "body": "This request uses an unconfigured project alias.",
-  "clickBehavior": "conversation",
-  "conversation": { "project": "unknown-project" }
-}
-JSON
+paseo plugin reload paseo-notify --home "$PASEO_HOME"
 ```
 
-## 数据与隐私
+发送一条**新通知**，在请求中加入 `"clickBehavior": "conversation"`。点开后选择 **Confirm and start**，Paseo 才会把事件来源、发生时间和正文发给所选模型提供方。选择 **Cancel** 可以先看详情，稍后再点 **Start conversation**。对话创建后，再次点开这条通知就会回到同一个对话。
 
-- 完整正文和状态存放在 `$PASEO_HOME/paseo-notify/events.sqlite`。推送包含标题、简短正文预览和事件 ID。设置 `"sensitive": true` 可使用通用标题和预览。
-- 确认开启对话后，事件上下文会发送给所选模型的提供方。
-- 插件默认清理提交超过 30 天且已记录 Paseo 接受时间的事件。可在插件的 `config.json` 中将 `retentionDays` 设为 1 到 365 的整数，重载后生效。
-- 请妥善保管调用方令牌。若找不到 socket，请确认 daemon 主目录，然后运行 `paseo plugin logs paseo-notify --home "$PASEO_HOME"` 查看日志。
+如果需要为不同事件指定工作区或模型，参见[项目别名、模型和可选参数配置](docs/code-map.md#state-and-configuration)。
 
-[MIT 许可证](LICENSE)
+## 接入自己的脚本
+
+使用 Bearer 令牌向 `POST /v1/notifications` 提交 JSON，再用同一调用方的令牌请求 `GET /v1/notifications/{id}` 查询状态。每个调用方使用独立的令牌。令牌无效时返回 `401`，通知不存在或属于其他调用方时返回 `404`。
+
+| 字段 | 填写方式 |
+| --- | --- |
+| `eventKey`、`source` | 必填。事件唯一标识和上报服务名称，各最多 128 个字符。 |
+| `title`、`body` | 必填。标题最多 160 个字符，正文最多 32,768 个字符。 |
+| `severity` | 默认 `info`，也可选 `warning`、`error` 或 `critical`。 |
+| `occurredAt` | 带时区的 ISO 8601 时间，省略时使用提交时间。 |
+| `sensitive` | 设为 `true` 时，推送只显示通用提示。默认显示标题和正文前 120 个字符。 |
+| `clickBehavior` | 默认 `details`，也可选 `conversation`。 |
+| `conversation` | 对话模式下可指定 `project`、`provider`、`modeId` 和 `thinkingOptionId`，可选值由服务端配置决定。 |
+| `attachments` | 最多两个附件，每个对象包含 `name`、`mime` 和 `base64`。支持 PNG、JPEG 和 PDF，每个文件最多 4 MiB。仅网页版支持预览 PDF。 |
+
+字段格式有误或对话配置不可用时返回 `400`。整个 JSON 请求体超过 12 MiB 时返回 `413`。
+
+完整正文和附件保存在主机的 `$PASEO_HOME/paseo-notify/` 目录。已配对的客户端也能查看敏感通知的详情。事件从 Paseo 首次接受时起默认保留 30 天，可在 `config.json` 中把 `retentionDays` 设为 1 到 365 的整数。尚未被接受的事件会继续保留，方便重试。
