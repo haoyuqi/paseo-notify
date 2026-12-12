@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-Get a notification on your paired Paseo devices when a script or scheduled job needs attention. Tap to read the full message. If the alert includes a conversation prompt, you can start an Agent conversation with the event details.
+Use the local Paseo Notify API to send custom notifications to your paired Paseo devices. Open a notification to read the full message and see its source and event time. You can also let the recipient start an Agent conversation with the notification details.
 
 ## Install on the machine running Paseo
 

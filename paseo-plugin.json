@@ -1,14 +1,14 @@
 {
   "id": "paseo-notify",
   "name": "Paseo Notify",
-  "description": "Send alerts from local scripts to paired Paseo devices and start an Agent conversation from an alert.",
+  "description": "Send custom notifications to paired Paseo devices through a local API, with an optional prompt to start an Agent conversation.",
   "media": [
     "assets/notification-details.png",
     "assets/conversation-confirmation.png"
   ],
   "translations": {
     "zh-CN": {
-      "description": "用本机脚本向已配对的 Paseo 设备发送通知，点开后可带着事件详情与 Agent 对话。"
+      "description": "通过本机 API 向已配对的 Paseo 设备发送自定义通知，可为每条通知添加 Agent 对话入口。"
     }
   },
   "requirements": {
