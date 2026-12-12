@@ -10,7 +10,7 @@ function fixture(ownerId: string, idempotencyKey = 'run-42'): NewEvent {
   return {
     ownerId,
     idempotencyKey,
-    source: 'task-ledger',
+    source: 'backup-script',
     title: 'Backup status',
     body: 'A simulated backup task failed.',
     severity: 'error',
