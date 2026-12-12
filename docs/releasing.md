@@ -23,7 +23,7 @@ Run the workflow manually on `main` and download the `release-notes` artifact to
 
 ### AI release notes
 
-Set these GitHub Actions repository secrets using the same API configuration as `magpie-multi-usage`.
+To generate release notes with AI, configure these GitHub Actions repository secrets.
 
 | Secret | Value |
 | --- | --- |
