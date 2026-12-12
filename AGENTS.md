@@ -25,5 +25,6 @@ Use isolated temporary directories and test fixtures for automated checks. Verif
 
 - Branch from `main` using `<type>/<issue-number>-<kebab-case-description>`, or omit the issue number when there is no issue.
 - Use `<type>(<scope>): <imperative summary>` for commit messages and PR titles, in lowercase English and within 72 characters.
+- Follow Semantic Versioning (SemVer) for all project releases.
 - Keep changes focused and record verification results.
 - Obtain explicit user authorization before committing, pushing, or opening or merging pull requests.
