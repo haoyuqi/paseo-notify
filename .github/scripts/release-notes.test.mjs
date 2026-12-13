@@ -70,8 +70,8 @@ test("previews the package version and pinned main commit without creating a tag
     ref: sha,
     changes: collectChanges("v0.1.0", sha, git),
   });
-  assert.ok(markdown.includes(`/commits/${sha}`));
-  assert.ok(markdown.includes(`/blob/${sha}/README.md`));
+  assert.ok(markdown.includes(`**Full Changelog**: https://github.com/haoyuqi/paseo-notify/commits/${sha}`));
+  assert.ok(!markdown.includes("README.md"));
 });
 
 test("uses only the prior reachable stable tag and includes the initial release history", (t) => {
@@ -132,7 +132,8 @@ test("uses the existing AI contract and publishes only validated bilingual text"
   assert.equal(warning, undefined);
   assert.match(markdown, /Send &#60;alerts&#62; to &#64;fixture\./u);
   assert.match(markdown, /发送通知。/u);
-  assert.ok(markdown.includes("https://github.com/haoyuqi/paseo-notify/blob/v0.1.0/README.md"));
+  assert.ok(markdown.includes("**Full Changelog**: https://github.com/haoyuqi/paseo-notify/commits/v0.1.0"));
+  assert.ok(!markdown.includes("README.md"));
   assert.ok(!markdown.includes(input.config.token));
 });
 

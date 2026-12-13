@@ -172,8 +172,7 @@ export async function makeNotes({ repository, tag, ref = tag, changes, config = 
     if (truncated) lines.push("", `Showing the latest ${MAX_COMMITS} commits. / 仅列出最近 ${MAX_COMMITS} 条提交。`);
   }
   const historyUrl = previous ? `${repo}/compare/${previous}...${ref}` : `${repo}/commits/${ref}`;
-  lines.push("", `[Release history / 提交记录](${historyUrl})`, "",
-    `[Usage / 使用指南](${repo}/blob/${ref}/README.md)`, "");
+  lines.push("", `**Full Changelog**: ${historyUrl}`, "");
   return { markdown: lines.join("\n"), warning };
 }
 
