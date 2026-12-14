@@ -2,11 +2,6 @@
 
 [English](README.md) | **简体中文**
 
-[![Paseo 官方插件库](https://img.shields.io/badge/Paseo_Plugins-haoyuqi%2Fnotify-0a7ea4)](https://paseo.sh/plugins/haoyuqi/notify)
-[![CI](https://github.com/haoyuqi/paseo-notify/actions/workflows/ci.yml/badge.svg)](https://github.com/haoyuqi/paseo-notify/actions/workflows/ci.yml)
-[![最新版本](https://img.shields.io/github/v/release/haoyuqi/paseo-notify)](https://github.com/haoyuqi/paseo-notify/releases)
-[![许可证](https://img.shields.io/github/license/haoyuqi/paseo-notify)](LICENSE)
-
 把 [Paseo](https://paseo.sh) 变成你自己的服务器通知入口：让本机服务、定时任务、备份脚本和监控告警直接借道 Paseo 送达已配对的手机与桌面端——**无需额外搭建推送服务、不暴露监听端口、上报本身不自动触发 Agent**。
 
 脚本把事件提交到本机 Unix Socket，由 Paseo 负责送达提醒，完整正文与附件留在宿主机本地。需要排查时，点击通知确认即可带着完整事件上下文直接开启新的 Agent 会话。
@@ -75,10 +70,12 @@
    chmod 600 ~/.paseo/paseo-notify/config.json
    ```
 
-2. 重载插件并查看日志确认启动成功：
+2. 安装插件（若创建 `config.json` 前已安装则执行重载），并查看日志确认启动成功：
 
    ```bash
-   paseo plugin reload paseo-notify
+   paseo plugin add haoyuqi/notify
+   # 若已安装：
+   # paseo plugin reload paseo-notify
    paseo plugin logs paseo-notify
    ```
 

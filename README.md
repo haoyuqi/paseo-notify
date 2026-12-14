@@ -2,11 +2,6 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-[![Paseo Plugin Directory](https://img.shields.io/badge/Paseo_Plugins-haoyuqi%2Fnotify-0a7ea4)](https://paseo.sh/plugins/haoyuqi/notify)
-[![CI](https://github.com/haoyuqi/paseo-notify/actions/workflows/ci.yml/badge.svg)](https://github.com/haoyuqi/paseo-notify/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/haoyuqi/paseo-notify)](https://github.com/haoyuqi/paseo-notify/releases)
-[![License](https://img.shields.io/github/license/haoyuqi/paseo-notify)](LICENSE)
-
 Turn [Paseo](https://paseo.sh) into a notification hub for your own server: route alerts from local services, cron jobs, backup scripts, and monitors straight to your paired Paseo mobile and desktop clients — **no extra push service, no exposed ports, and no automatic Agent triggers**.
 
 Your scripts submit events to a local Unix socket, Paseo delivers the alert, and the full event body and attachments stay on your host. When something needs investigation, tapping the notification can launch a new Agent conversation preloaded with the full event context (after a quick confirmation).
@@ -75,10 +70,12 @@ Your scripts submit events to a local Unix socket, Paseo delivers the alert, and
    chmod 600 ~/.paseo/paseo-notify/config.json
    ```
 
-2. Install or reload the plugin and check logs:
+2. Install the plugin (or reload it if already installed) and check logs:
 
    ```bash
-   paseo plugin reload paseo-notify
+   paseo plugin add haoyuqi/notify
+   # If already installed before creating config.json:
+   # paseo plugin reload paseo-notify
    paseo plugin logs paseo-notify
    ```
 
