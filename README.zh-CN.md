@@ -2,6 +2,11 @@
 
 [English](README.md) | **简体中文**
 
+[![Paseo 官方插件库](https://img.shields.io/badge/Paseo_Plugins-haoyuqi%2Fnotify-0a7ea4)](https://paseo.sh/plugins/haoyuqi/notify)
+[![CI](https://github.com/haoyuqi/paseo-notify/actions/workflows/ci.yml/badge.svg)](https://github.com/haoyuqi/paseo-notify/actions/workflows/ci.yml)
+[![最新版本](https://img.shields.io/github/v/release/haoyuqi/paseo-notify)](https://github.com/haoyuqi/paseo-notify/releases)
+[![许可证](https://img.shields.io/github/license/haoyuqi/paseo-notify)](LICENSE)
+
 把 [Paseo](https://paseo.sh) 变成你自己的服务器通知入口：让本机服务、定时任务、备份脚本和监控告警直接借道 Paseo 送达已配对的手机与桌面端——**无需额外搭建推送服务、不暴露监听端口、上报本身不自动触发 Agent**。
 
 脚本把事件提交到本机 Unix Socket，由 Paseo 负责送达提醒，完整正文与附件留在宿主机本地。需要排查时，点击通知确认即可带着完整事件上下文直接开启新的 Agent 会话。
@@ -19,18 +24,39 @@
 
 ## 安装
 
-`paseo-notify` 需要 **Paseo `>= 0.20.3`** 与 **Node.js `>= 22.18`**（由 Paseo 运行时提供）。
+`paseo-notify` 已收录至 [Paseo 官方插件库](https://paseo.sh/plugins/haoyuqi/notify)（插件标识：`haoyuqi/notify`），需要 **Paseo `>= 0.20.3`** 与 **Node.js `>= 22.18`**（由 Paseo 运行时提供）。
 
 > 插件启动时会校验配置文件，请先创建仅属主可访问的 `$PASEO_HOME/paseo-notify/config.json`（见[快速开始](#快速开始)）。
 
-- **Paseo 客户端**：打开 **Settings → Plugins → Plugin source**，输入 `git:haoyuqi/paseo-notify` 安装。
-- **Paseo CLI**：
+- **Paseo 客户端（推荐）**：打开 **Settings → Plugins**，在官方插件目录中搜索 **Paseo Notify**（或直接输入 `haoyuqi/notify`）安装。
+- **Paseo CLI（推荐）**：
 
   ```bash
-  paseo plugin install git:haoyuqi/paseo-notify
-  # 或从本地克隆路径安装：
-  paseo plugin install /path/to/paseo-notify
+  paseo plugin add haoyuqi/notify
   ```
+
+- **从 Git 或本地克隆安装**（用于体验 `main` 最新提交或本地开发）：
+
+  ```bash
+  paseo plugin add git:haoyuqi/paseo-notify
+  # 或从本地克隆路径安装：
+  paseo plugin add /path/to/paseo-notify
+  ```
+
+## 界面预览
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/notification-details.png" alt="通知详情页" width="100%" />
+      <br /><sub>通知详情页</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/conversation-confirmation.png" alt="开启 Agent 对话前的确认弹窗" width="100%" />
+      <br /><sub>开启 Agent 对话前确认</sub>
+    </td>
+  </tr>
+</table>
 
 ## 快速开始
 

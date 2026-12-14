@@ -2,6 +2,11 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
+[![Paseo Plugin Directory](https://img.shields.io/badge/Paseo_Plugins-haoyuqi%2Fnotify-0a7ea4)](https://paseo.sh/plugins/haoyuqi/notify)
+[![CI](https://github.com/haoyuqi/paseo-notify/actions/workflows/ci.yml/badge.svg)](https://github.com/haoyuqi/paseo-notify/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/haoyuqi/paseo-notify)](https://github.com/haoyuqi/paseo-notify/releases)
+[![License](https://img.shields.io/github/license/haoyuqi/paseo-notify)](LICENSE)
+
 Turn [Paseo](https://paseo.sh) into a notification hub for your own server: route alerts from local services, cron jobs, backup scripts, and monitors straight to your paired Paseo mobile and desktop clients — **no extra push service, no exposed ports, and no automatic Agent triggers**.
 
 Your scripts submit events to a local Unix socket, Paseo delivers the alert, and the full event body and attachments stay on your host. When something needs investigation, tapping the notification can launch a new Agent conversation preloaded with the full event context (after a quick confirmation).
@@ -19,18 +24,39 @@ Your scripts submit events to a local Unix socket, Paseo delivers the alert, and
 
 ## Installation
 
-`paseo-notify` requires **Paseo `>= 0.20.3`** and **Node.js `>= 22.18`** (provided by the Paseo runtime).
+`paseo-notify` is listed in the official [Paseo Plugin Directory](https://paseo.sh/plugins/haoyuqi/notify) as `haoyuqi/notify`. It requires **Paseo `>= 0.20.3`** and **Node.js `>= 22.18`** (provided by the Paseo runtime).
 
 > Create `$PASEO_HOME/paseo-notify/config.json` with owner-only permissions first (see [Quick Start](#quick-start)), as the plugin validates its configuration on startup.
 
-- **Paseo App**: Open **Settings → Plugins → Plugin source**, enter `git:haoyuqi/paseo-notify`, and install.
-- **Paseo CLI**:
+- **Paseo App (Recommended)**: Open **Settings → Plugins**, find **Paseo Notify** in the official plugin directory (or enter `haoyuqi/notify`), and install.
+- **Paseo CLI (Recommended)**:
 
   ```bash
-  paseo plugin install git:haoyuqi/paseo-notify
-  # Or from a local clone:
-  paseo plugin install /path/to/paseo-notify
+  paseo plugin add haoyuqi/notify
   ```
+
+- **From Git or a local clone** (for latest `main` or local development):
+
+  ```bash
+  paseo plugin add git:haoyuqi/paseo-notify
+  # Or from a local clone:
+  paseo plugin add /path/to/paseo-notify
+  ```
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/notification-details.png" alt="Notification details screen" width="100%" />
+      <br /><sub>Notification details</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/conversation-confirmation.png" alt="Confirmation prompt before starting an Agent conversation" width="100%" />
+      <br /><sub>Confirmation-gated Agent launch</sub>
+    </td>
+  </tr>
+</table>
 
 ## Quick Start
 
