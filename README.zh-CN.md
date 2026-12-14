@@ -19,18 +19,39 @@
 
 ## 安装
 
-`paseo-notify` 需要 **Paseo `>= 0.20.3`** 与 **Node.js `>= 22.18`**（由 Paseo 运行时提供）。
+`paseo-notify` 已收录至 [Paseo 官方插件库](https://paseo.sh/plugins/haoyuqi/notify)（插件标识：`haoyuqi/notify`），需要 **Paseo `>= 0.20.3`** 与 **Node.js `>= 22.18`**（由 Paseo 运行时提供）。
 
 > 插件启动时会校验配置文件，请先创建仅属主可访问的 `$PASEO_HOME/paseo-notify/config.json`（见[快速开始](#快速开始)）。
 
-- **Paseo 客户端**：打开 **Settings → Plugins → Plugin source**，输入 `git:haoyuqi/paseo-notify` 安装。
-- **Paseo CLI**：
+- **Paseo 客户端（推荐）**：打开 **Settings → Plugins**，在官方插件目录中搜索 **Paseo Notify**（或直接输入 `haoyuqi/notify`）安装。
+- **Paseo CLI（推荐）**：
 
   ```bash
-  paseo plugin install git:haoyuqi/paseo-notify
-  # 或从本地克隆路径安装：
-  paseo plugin install /path/to/paseo-notify
+  paseo plugin add haoyuqi/notify
   ```
+
+- **从 Git 或本地克隆安装**（用于体验 `main` 最新提交或本地开发）：
+
+  ```bash
+  paseo plugin add git:haoyuqi/paseo-notify
+  # 或从本地克隆路径安装：
+  paseo plugin add /path/to/paseo-notify
+  ```
+
+## 界面预览
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/notification-details.png" alt="通知详情页" width="100%" />
+      <br /><sub>通知详情页</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/conversation-confirmation.png" alt="开启 Agent 对话前的确认弹窗" width="100%" />
+      <br /><sub>开启 Agent 对话前确认</sub>
+    </td>
+  </tr>
+</table>
 
 ## 快速开始
 
@@ -49,10 +70,12 @@
    chmod 600 ~/.paseo/paseo-notify/config.json
    ```
 
-2. 重载插件并查看日志确认启动成功：
+2. 安装插件（若创建 `config.json` 前已安装则执行重载），并查看日志确认启动成功：
 
    ```bash
-   paseo plugin reload paseo-notify
+   paseo plugin add haoyuqi/notify
+   # 若已安装：
+   # paseo plugin reload paseo-notify
    paseo plugin logs paseo-notify
    ```
 

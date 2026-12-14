@@ -19,18 +19,39 @@ Your scripts submit events to a local Unix socket, Paseo delivers the alert, and
 
 ## Installation
 
-`paseo-notify` requires **Paseo `>= 0.20.3`** and **Node.js `>= 22.18`** (provided by the Paseo runtime).
+`paseo-notify` is listed in the official [Paseo Plugin Directory](https://paseo.sh/plugins/haoyuqi/notify) as `haoyuqi/notify`. It requires **Paseo `>= 0.20.3`** and **Node.js `>= 22.18`** (provided by the Paseo runtime).
 
 > Create `$PASEO_HOME/paseo-notify/config.json` with owner-only permissions first (see [Quick Start](#quick-start)), as the plugin validates its configuration on startup.
 
-- **Paseo App**: Open **Settings → Plugins → Plugin source**, enter `git:haoyuqi/paseo-notify`, and install.
-- **Paseo CLI**:
+- **Paseo App (Recommended)**: Open **Settings → Plugins**, find **Paseo Notify** in the official plugin directory (or enter `haoyuqi/notify`), and install.
+- **Paseo CLI (Recommended)**:
 
   ```bash
-  paseo plugin install git:haoyuqi/paseo-notify
-  # Or from a local clone:
-  paseo plugin install /path/to/paseo-notify
+  paseo plugin add haoyuqi/notify
   ```
+
+- **From Git or a local clone** (for latest `main` or local development):
+
+  ```bash
+  paseo plugin add git:haoyuqi/paseo-notify
+  # Or from a local clone:
+  paseo plugin add /path/to/paseo-notify
+  ```
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/notification-details.png" alt="Notification details screen" width="100%" />
+      <br /><sub>Notification details</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/conversation-confirmation.png" alt="Confirmation prompt before starting an Agent conversation" width="100%" />
+      <br /><sub>Confirmation-gated Agent launch</sub>
+    </td>
+  </tr>
+</table>
 
 ## Quick Start
 
@@ -49,10 +70,12 @@ Your scripts submit events to a local Unix socket, Paseo delivers the alert, and
    chmod 600 ~/.paseo/paseo-notify/config.json
    ```
 
-2. Install or reload the plugin and check logs:
+2. Install the plugin (or reload it if already installed) and check logs:
 
    ```bash
-   paseo plugin reload paseo-notify
+   paseo plugin add haoyuqi/notify
+   # If already installed before creating config.json:
+   # paseo plugin reload paseo-notify
    paseo plugin logs paseo-notify
    ```
 
