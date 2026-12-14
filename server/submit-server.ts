@@ -1,67 +1,110 @@
-import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { chmod, lstat, unlink } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { dirname } from 'node:path';
+import type { AuthenticatedCaller, AuthResult } from './auth.ts';
+import type { EventStatus } from './event-store.ts';
+import { parseStrictJson } from './strict-json.ts';
 
 const MAX_BODY_BYTES = 12 * 1024 * 1024;
+const MAX_SOCKET_PATH_BYTES = process.platform === 'darwin' ? 103 : 107;
 const GENERIC_ERROR = 'Request could not be completed';
+
+export type AuditRoute = 'submit' | 'status' | 'unknown';
+
+export interface AuditLogEntry {
+  readonly event: 'auth_failed' | 'authz_denied';
+  readonly route: AuditRoute;
+  readonly method: string;
+  readonly status: number;
+  readonly reason: string;
+  readonly callerId?: string;
+  readonly keyId?: string;
+}
+
+export interface NotificationStatus {
+  readonly id: string;
+  readonly status: EventStatus;
+  readonly acceptedAt: string | null;
+  readonly openedAt: string | null;
+}
 
 export class HttpError extends Error {
   readonly status: number;
   readonly code?: string;
+  readonly headers?: Record<string, string>;
 
-  constructor(status: number, message: string, code?: string) {
+  constructor(status: number, message: string, code?: string, headers?: Record<string, string>) {
     super(message);
     this.name = 'HttpError';
     this.status = status;
     this.code = code;
+    this.headers = headers;
   }
 }
 
 export interface SubmissionServerOptions {
   socketPath: string;
-  tokens: Record<string, string>;
-  submit(owner: string, input: unknown): Promise<unknown>;
-  lookup(owner: string, id: string): unknown | undefined;
+  authenticate(headerValues: readonly string[] | undefined): AuthResult;
+  submit(caller: AuthenticatedCaller, input: unknown): Promise<NotificationStatus>;
+  lookup(caller: AuthenticatedCaller, id: string): NotificationStatus | undefined;
+  onAudit?: (entry: AuditLogEntry) => void;
 }
 
-function safeDto(value: unknown): unknown {
-  if (value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map(safeDto);
-  const record = value as Record<string, unknown>;
-  const dto: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(record)) {
-    if (/^(ownerId|owner|idempotencyKey|attachmentData|base64)$/i.test(key)) continue;
-    dto[key] = safeDto(item);
-  }
-  return dto;
+function toNotificationStatusDto(value: NotificationStatus): NotificationStatus {
+  return {
+    id: value.id,
+    status: value.status,
+    acceptedAt: value.acceptedAt,
+    openedAt: value.openedAt,
+  };
 }
 
-function bearerOwner(header: string | undefined, tokens: Record<string, string>): string | undefined {
-  const match = header?.match(/^Bearer ([^\s]+)$/i);
-  const supplied = Buffer.from(match?.[1] ?? '', 'utf8');
-  let owner: string | undefined;
-  for (const [candidate, token] of Object.entries(tokens)) {
-    const expected = Buffer.from(token, 'utf8');
-    const equal = supplied.length === expected.length && timingSafeEqual(supplied, expected);
-    if (equal) owner = candidate;
-  }
-  return owner;
+function classifyRoute(pathname: string): { route: AuditRoute; rawId?: string } {
+  if (pathname === '/v1/notifications') return { route: 'submit' };
+  const match = pathname.match(/^\/v1\/notifications\/([^/]+)$/);
+  if (match) return { route: 'status', rawId: match[1] };
+  return { route: 'unknown' };
 }
 
-function send(response: ServerResponse, status: number, body: unknown): void {
+function send(
+  response: ServerResponse,
+  status: number,
+  body: unknown,
+  extraHeaders?: Record<string, string>,
+): void {
   const payload = JSON.stringify(body);
   response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(payload),
     'cache-control': 'no-store',
+    ...extraHeaders,
   });
   response.end(payload);
 }
 
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
+function hasValidJsonContentType(request: IncomingMessage): boolean {
+  const values = request.headersDistinct['content-type'];
+  if (!values || values.length !== 1) return false;
+  if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8")\s*)?$/i.test(values[0]!.trim())) return false;
+
+  const encoding = request.headersDistinct['content-encoding'];
+  if (encoding) {
+    if (encoding.length !== 1 || encoding[0]!.trim().toLowerCase() !== 'identity') {
+      return false;
+    }
+  }
+  return true;
+}
+
 async function readJson(request: IncomingMessage): Promise<unknown> {
-  const rawLength = request.headers['content-length'];
+  const lengthHeaders = request.headersDistinct['content-length'];
+  if (lengthHeaders && lengthHeaders.length > 1) {
+    throw new HttpError(400, GENERIC_ERROR);
+  }
+  const rawLength = lengthHeaders?.[0];
   if (rawLength && (!/^\d+$/.test(rawLength) || Number(rawLength) > MAX_BODY_BYTES)) {
     throw new HttpError(413, GENERIC_ERROR);
   }
@@ -74,7 +117,7 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
     chunks.push(buffer);
   }
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+    return parseStrictJson(utf8Decoder.decode(Buffer.concat(chunks)));
   } catch {
     throw new HttpError(400, GENERIC_ERROR);
   }
@@ -83,7 +126,8 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
 function respondError(response: ServerResponse, error: unknown): void {
   const status = error instanceof HttpError ? error.status : 500;
   const code = error instanceof HttpError ? error.code : undefined;
-  send(response, status, { error: GENERIC_ERROR, code });
+  const headers = error instanceof HttpError ? error.headers : undefined;
+  send(response, status, code ? { error: GENERIC_ERROR, code } : { error: GENERIC_ERROR }, headers);
 }
 
 async function isPrivateOwnedDirectory(path: string, uid: number): Promise<boolean> {
@@ -121,38 +165,107 @@ async function recoverStaleSocket(path: string, observed: Awaited<ReturnType<typ
   return true;
 }
 
-export async function startSubmissionServer(options: SubmissionServerOptions): Promise<{ close(): Promise<void> }> {
-  // Resolve the native unlink helper without exposing filesystem errors to clients.
-  const server = createServer((request, response) => {
-    void (async () => {
-      const owner = bearerOwner(request.headers.authorization, options.tokens);
-      if (!owner) throw new HttpError(401, GENERIC_ERROR);
+function defaultAuditLogger(entry: AuditLogEntry): void {
+  console.warn(JSON.stringify(entry));
+}
 
-      const url = new URL(request.url ?? '/', 'http://localhost');
-      if (request.method === 'POST' && url.pathname === '/v1/notifications') {
-        if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) {
-          throw new HttpError(400, GENERIC_ERROR);
+export async function startSubmissionServer(options: SubmissionServerOptions): Promise<{ close(): Promise<void> }> {
+  const audit = options.onAudit ?? defaultAuditLogger;
+  const uid = process.getuid?.();
+  if (Buffer.byteLength(options.socketPath, 'utf8') > MAX_SOCKET_PATH_BYTES) {
+    throw new Error('Socket path exceeds platform length limit');
+  }
+  if (uid === undefined || !(await isPrivateOwnedDirectory(options.socketPath, uid))) {
+    throw new Error('Socket parent directory must be private and owned by the daemon user');
+  }
+
+  const server = createServer({
+    connectionsCheckingInterval: 1_000,
+    maxHeaderSize: 16_384,
+  }, (request, response) => {
+    void (async () => {
+      const method = request.method ?? 'UNKNOWN';
+      let pathname = '/';
+      let urlValid = true;
+      try {
+        pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
+      } catch {
+        urlValid = false;
+      }
+      const { route, rawId } = urlValid ? classifyRoute(pathname) : { route: 'unknown' as const };
+
+      const auth = options.authenticate(request.headersDistinct.authorization);
+      if (!auth.ok) {
+        audit({
+          event: 'auth_failed',
+          route,
+          method,
+          status: 401,
+          reason: auth.reason,
+          ...(auth.callerId ? { callerId: auth.callerId } : {}),
+          ...(auth.keyId ? { keyId: auth.keyId } : {}),
+        });
+        throw new HttpError(401, GENERIC_ERROR, undefined, { 'www-authenticate': 'Bearer' });
+      }
+      if (!urlValid) {
+        throw new HttpError(400, GENERIC_ERROR);
+      }
+      const { caller } = auth;
+
+      if (route === 'submit') {
+        if (method !== 'POST') {
+          throw new HttpError(405, GENERIC_ERROR, undefined, { allow: 'POST' });
+        }
+        if (!hasValidJsonContentType(request)) {
+          throw new HttpError(415, GENERIC_ERROR);
         }
         const input = await readJson(request);
-        const result = await options.submit(owner, input);
-        send(response, 201, safeDto(result));
-        return;
+        try {
+          const result = await options.submit(caller, input);
+          send(response, 201, toNotificationStatusDto(result));
+          return;
+        } catch (error) {
+          if (error instanceof HttpError && error.status === 403) {
+            audit({
+              event: 'authz_denied',
+              route,
+              method,
+              status: 403,
+              reason: error.code ?? 'forbidden',
+              callerId: caller.id,
+              keyId: caller.keyId,
+            });
+          }
+          throw error;
+        }
       }
-      const found = request.method === 'GET' && url.pathname.match(/^\/v1\/notifications\/([^/]+)$/);
-      if (found) {
+
+      if (route === 'status') {
+        if (method !== 'GET') {
+          throw new HttpError(405, GENERIC_ERROR, undefined, { allow: 'GET' });
+        }
         let id: string;
-        try { id = decodeURIComponent(found[1]!); } catch { throw new HttpError(404, GENERIC_ERROR); }
-        const result = options.lookup(owner, id);
+        try { id = decodeURIComponent(rawId!); } catch { throw new HttpError(404, GENERIC_ERROR); }
+        const result = options.lookup(caller, id);
         if (result === undefined) throw new HttpError(404, GENERIC_ERROR);
-        send(response, 200, safeDto(result));
+        send(response, 200, toNotificationStatusDto(result));
         return;
       }
+
       throw new HttpError(404, GENERIC_ERROR);
     })().catch((error: unknown) => {
       if (!response.headersSent) respondError(response, error);
       else response.destroy();
     });
   });
+
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 5_000;
+  server.maxRequestsPerSocket = 100;
+  // Disable Node's silent header-count truncation so duplicate-header checks always see all headers
+  // within the 16 KiB maxHeaderSize cap.
+  server.maxHeadersCount = 0;
 
   // Refuse to replace an existing path; clean only the socket this server created.
   let socketIdentity: { dev: number; ino: number } | undefined;

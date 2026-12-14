@@ -6,12 +6,14 @@ export const maxAttachmentBytes = 4 * 1024 * 1024;
 const attachmentSchema = z.strictObject({
   name: z.string().min(1).max(128).regex(/^[^/\\\u0000-\u001f]+$/u),
   mime: z.enum(["image/png", "image/jpeg", "application/pdf"]),
-  base64: z.base64().min(4).max(Math.ceil(maxAttachmentBytes / 3) * 4),
+  // Only validate string type and length before caller authorization; strict base64
+  // validation and decoding happen in decodeAttachment() after authorization succeeds.
+  base64: z.string().min(4).max(Math.ceil(maxAttachmentBytes / 3) * 4),
 });
 
 export const eventInputSchema = z.strictObject({
   eventKey: z.string().trim().min(1).max(128),
-  source: z.string().trim().min(1).max(128),
+  source: z.string().trim().min(1).max(128).regex(/^[^\u0000-\u001f\u007f]+$/u),
   title: z.string().trim().min(1).max(160),
   body: z.string().trim().min(1).max(32_768),
   severity: z.enum(["info", "warning", "error", "critical"]).default("info"),
@@ -36,10 +38,16 @@ const magic = {
   "application/pdf": Buffer.from("%PDF-"),
 };
 
+const STRICT_BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+
 export function decodeAttachment(attachment: EventInput["attachments"][number]): Buffer | undefined {
-  const content = Buffer.from(attachment.base64, "base64");
+  const encoded = attachment.base64;
+  if (encoded.length < 4 || encoded.length % 4 !== 0 || !STRICT_BASE64_PATTERN.test(encoded)) {
+    return undefined;
+  }
+  const content = Buffer.from(encoded, "base64");
   const prefix = magic[attachment.mime];
-  if (content.length > maxAttachmentBytes || !content.subarray(0, prefix.length).equals(prefix)) {
+  if (content.length === 0 || content.length > maxAttachmentBytes || !content.subarray(0, prefix.length).equals(prefix)) {
     return undefined;
   }
   return content;

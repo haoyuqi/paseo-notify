@@ -4,9 +4,9 @@ Notifications can also launch a new Agent conversation directly with the event c
 
 ## Connect a script or service
 
-On the machine running Paseo, create a private `paseo-notify/config.json` in the daemon home and give each caller its own token. Scripts and services submit JSON over a local Unix socket, check whether Paseo accepted the notification and whether someone opened it, and safely retry failed sends with the same event key.
+On the machine running Paseo, create a private `paseo-notify/config.json` in the daemon home and configure each caller with hashed keys and least-privilege policies. Scripts and services submit JSON over a local Unix socket, check whether Paseo accepted the notification and whether someone opened it, and safely retry failed sends with the same event key.
 
-Notifications open the event details by default. To enable conversation launch, configure a working directory and model on the host and set `clickBehavior` to `conversation` for that event.
+Notifications open the event details by default. To enable conversation launch, configure a working directory and model on the host, authorize conversation mode for that caller, and set `clickBehavior` to `conversation` for that event.
 
 ## What appears on your devices
 

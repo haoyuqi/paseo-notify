@@ -20,22 +20,32 @@ paseo daemon config set daemon.listen "$PASEO_NOTIFY_TEST_ENDPOINT" --home "$PAS
 paseo daemon config set daemon.relay.enabled false --home "$PASEO_HOME"
 paseo daemon config set pluginsEnabled true --home "$PASEO_HOME"
 
-export PASEO_NOTIFY_FIXTURE_TOKEN="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')"
-node --input-type=module <<'NODE'
+FIXTURE_TOKEN="$(node -e 'process.stdout.write("pn_fix001." + require("node:crypto").randomBytes(32).toString("base64url"))')"
+PASEO_NOTIFY_FIXTURE_TOKEN="$FIXTURE_TOKEN" node --input-type=module <<'NODE'
+import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const home = process.env.PASEO_NOTIFY_TEST_HOME;
+const token = process.env.PASEO_NOTIFY_FIXTURE_TOKEN;
+const tokenHash = `sha256:${createHash("sha256").update(token, "utf8").digest("hex")}`;
 const directory = join(home, "paseo-notify");
 mkdirSync(directory, { recursive: true, mode: 0o700 });
 writeFileSync(join(directory, "config.json"), JSON.stringify({
+  schemaVersion: 1,
   socketPath: join(directory, "submit.sock"),
-  tokens: { fixture: process.env.PASEO_NOTIFY_FIXTURE_TOKEN },
+  callers: {
+    fixture: {
+      keys: [{ id: "fix001", tokenHash }],
+      policy: {
+        allowAttachments: true,
+      },
+    },
+  },
 }), { mode: 0o600 });
 NODE
-unset PASEO_NOTIFY_FIXTURE_TOKEN
 
 package_file="$(npm pack --loglevel=error --ignore-scripts --pack-destination "$PASEO_HOME")"
 tar -xzf "$PASEO_HOME/$package_file" -C "$PASEO_HOME"
 paseo daemon start --home "$PASEO_HOME" --timeout 60
 paseo plugin install "$PASEO_HOME/package" --home "$PASEO_HOME"
-PASEO_NOTIFY_TEST_HOME="$PASEO_HOME" npm run test:daemon
+PASEO_NOTIFY_TEST_HOME="$PASEO_HOME" PASEO_NOTIFY_FIXTURE_TOKEN="$FIXTURE_TOKEN" npm run test:daemon

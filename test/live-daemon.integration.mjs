@@ -11,9 +11,9 @@ import { createHostClient } from "@getpaseo/client/node";
 test("the isolated Paseo daemon accepts text, returns attachments, and restores state after restart", { timeout: 90_000 }, async () => {
   const home = resolve(process.env.PASEO_NOTIFY_TEST_HOME ?? ".local/paseo-test");
   const directory = join(home, "paseo-notify");
-  const { tokens, socketPath = join(directory, "submit.sock") } = JSON.parse(readFileSync(join(directory, "config.json"), "utf8"));
-  const token = tokens.fixture;
-  assert.ok(typeof token === "string" && token.length > 0, "Configure the fixture caller on the isolated daemon");
+  const { socketPath = join(directory, "submit.sock") } = JSON.parse(readFileSync(join(directory, "config.json"), "utf8"));
+  const token = process.env.PASEO_NOTIFY_FIXTURE_TOKEN;
+  assert.ok(typeof token === "string" && token.length > 0, "Pass PASEO_NOTIFY_FIXTURE_TOKEN for the isolated daemon");
   const path = "/v1/notifications";
   const sample = {
     eventKey: randomUUID(),
@@ -47,8 +47,8 @@ test("the isolated Paseo daemon accepts text, returns attachments, and restores 
   const rejected = await call("POST", path, {
     ...sample, clickBehavior: "conversation", conversation: { project: "fixture-not-configured" },
   });
-  assert.equal(rejected.status, 400);
-  assert.equal(rejected.body.code, "invalid_conversation_options");
+  assert.equal(rejected.status, 403);
+  assert.equal(rejected.body.code, "forbidden_conversation");
   const submitted = await call("POST", path, sample);
   assert.equal(submitted.status, 201);
   assert.equal(submitted.body.status, "accepted");

@@ -11,7 +11,7 @@
 
 ## 功能特性
 
-- **本机 Unix Socket HTTP API**：通过仅属主可访问的 Unix Socket（`submit.sock`）和独立 Bearer Token，直接用 `curl`、Shell、Python 或 Go 上报事件；也可从其他机器（如 Mac）经 SSH 调用。
+- **本机 Unix Socket HTTP API**：通过仅属主可访问的 Unix Socket（`submit.sock`）、按调用方隔离的哈希密钥、多 Key 平滑轮换和最小权限策略，直接用 `curl`、Shell、Python 或 Go 上报事件；也可从其他机器（如 Mac）经 SSH 调用。
 - **幂等投递与显式重试**：每条事件携带调用方作用域内的 `eventKey`，重复提交不会产生多条通知；投递失败时返回 `503`，可用相同 `eventKey` 安全重试。
 - **按通知定制点击行为**：支持 `details`（默认，打开事件详情页）和 `conversation`（点击后先弹出确认，确认后再创建带来源、发生时间和正文的 Paseo Agent）；创建后，手机和桌面端再次点击都会直接进入同一条对话。
 - **隐私优先存储与附件**：完整正文和最多 2 个 PNG、JPEG 或 PDF 附件（单个不超过 4 MiB）均留在服务端；将敏感事件设为 `sensitive: true` 后，系统推送仅发通用提示。
@@ -55,19 +55,31 @@
 
 ## 快速开始
 
-1. 创建仅属主可访问的状态目录与 `config.json`（若使用自定义 `PASEO_HOME`，请替换 `~/.paseo`）：
+1. 创建仅属主可访问的状态目录，生成结构化调用方 Token（`pn_<keyId>.<secret>`），在 `config.json` 中仅保存其 SHA-256 摘要，并将请求头写入私有 `curl` 凭据文件（若使用自定义 `PASEO_HOME`，请替换 `~/.paseo`）：
 
    ```bash
+   umask 077
    mkdir -p -m 700 ~/.paseo/paseo-notify
-   TOKEN=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')
+   TOKEN="pn_backup01.$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+   TOKEN_HASH="sha256:$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
    cat > ~/.paseo/paseo-notify/config.json <<EOF
    {
-     "tokens": {
-       "backup-job": "${TOKEN}"
+     "schemaVersion": 1,
+     "callers": {
+       "backup-job": {
+         "keys": [
+           { "id": "backup01", "tokenHash": "${TOKEN_HASH}" }
+         ]
+       }
      }
    }
    EOF
    chmod 600 ~/.paseo/paseo-notify/config.json
+
+   # 将调用凭据存入 0600 文件，避免出现在进程参数或命令历史中：
+   printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" > ~/.paseo/paseo-notify/backup-job.curl
+   chmod 600 ~/.paseo/paseo-notify/backup-job.curl
+   unset TOKEN TOKEN_HASH
    ```
 
 2. 安装插件（若创建 `config.json` 前已安装则执行重载），并查看日志确认启动成功：
@@ -83,8 +95,8 @@
 
    ```bash
    curl -sS --unix-socket ~/.paseo/paseo-notify/submit.sock \
+     -K ~/.paseo/paseo-notify/backup-job.curl \
      -X POST http://localhost/v1/notifications \
-     -H "Authorization: Bearer ${TOKEN}" \
      -H "Content-Type: application/json" \
      -d '{
        "eventKey": "backup-2026-12-13",
@@ -96,20 +108,20 @@
 
    # 后续查询接受与打开状态：
    curl -sS --unix-socket ~/.paseo/paseo-notify/submit.sock \
-     -H "Authorization: Bearer ${TOKEN}" \
+     -K ~/.paseo/paseo-notify/backup-job.curl \
      http://localhost/v1/notifications/<id>
    ```
 
 ## Agent 对话
 
-如需让某条通知支持点击后开启 Agent 对话，先在 `config.json` 中配置 `conversation`（以及可选的 `conversationOverrides`），然后在提交时指定 `"clickBehavior": "conversation"`：
+如需让某条通知支持点击后开启 Agent 对话，先在 `config.json` 中配置全局 `conversation`（以及可选的 `conversationOverrides`）并为该调用方开启 `policy.conversation.enabled: true`，然后在提交时指定 `"clickBehavior": "conversation"`：
 
 ```json
 {
-  "eventKey": "disk-alert-2026-12-13",
-  "source": "disk-monitor",
-  "title": "根分区使用率达到 94%",
-  "body": "/dev/sda1 剩余空间 3.1 GB，主要增长来自 /var/log/journal。",
+  "eventKey": "backup-alert-2026-12-13",
+  "source": "backup-job",
+  "title": "备份分区使用率达到 94%",
+  "body": "/srv/ops/backups 剩余空间 3.1 GB，夜间 pg_dump 未能完成。",
   "severity": "critical",
   "sensitive": true,
   "clickBehavior": "conversation",
@@ -127,7 +139,7 @@
 
 ```text
 $PASEO_HOME/paseo-notify/   # 权限 0700，仅 daemon 运行用户可访问
-├── config.json             # 权限 0600 — 调用方 Token、保留期、对话策略
+├── config.json             # 权限 0600 — 调用方哈希密钥与权限策略、保留期、对话目标
 ├── submit.sock             # 权限 0600 — 本机 Unix Socket HTTP 提交入口
 ├── events.sqlite           # 完整事件正文、状态时间戳与关联对话 ID
 └── attachments/            # 权限 0700 — 按 SHA-256 寻址的 PNG/JPEG/PDF 原件

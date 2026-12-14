@@ -4,9 +4,9 @@
 
 ## 接入脚本或服务
 
-在运行 Paseo 的主机上，进入 daemon 主目录创建仅当前用户可读写的 `paseo-notify/config.json`，为每个调用方分配独立令牌。脚本和服务通过本机 Unix socket 提交 JSON 事件，可查询 Paseo 是否已接受发送以及是否已被打开；发送失败时，沿用同一个事件标识安全重试。
+在运行 Paseo 的主机上，进入 daemon 主目录创建仅当前用户可读写的 `paseo-notify/config.json`，为每个调用方配置哈希密钥与最小权限策略。脚本和服务通过本机 Unix socket 提交 JSON 事件，可查询 Paseo 是否已接受发送以及是否已被打开；发送失败时，沿用同一个事件标识安全重试。
 
-点开通知默认查看详情。如需支持直接开启会话，先在主机上配置工作目录和模型，再将该通知的 `clickBehavior` 设为 `conversation`。
+点开通知默认查看详情。如需支持直接开启会话，先在主机上配置工作目录和模型并为对应调用方开启会话权限，再将该通知的 `clickBehavior` 设为 `conversation`。
 
 ## 设备上会显示什么
 
