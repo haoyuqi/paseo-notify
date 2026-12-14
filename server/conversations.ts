@@ -1,6 +1,14 @@
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import type { NotifyConfig } from "./config.ts";
 import type { ConversationOverrides } from "./event-input.ts";
+
+export interface ResolvedConversationTarget {
+  project?: string;
+  cwd: string;
+  provider: string;
+  modeId?: string;
+  thinkingOptionId?: string;
+}
 
 export function isConversationDirectory(path: string): boolean {
   try {
@@ -10,7 +18,20 @@ export function isConversationDirectory(path: string): boolean {
   }
 }
 
-export function resolveConversation(config: NotifyConfig, request: ConversationOverrides) {
+export function canonicalConversationDirectory(path: string): string | undefined {
+  try {
+    if (!statSync(path, { throwIfNoEntry: false })?.isDirectory()) return undefined;
+    const canonical = realpathSync(path);
+    return statSync(canonical, { throwIfNoEntry: false })?.isDirectory() ? canonical : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function resolveConversation(
+  config: NotifyConfig,
+  request: ConversationOverrides,
+): ResolvedConversationTarget | undefined {
   const defaults = config.conversation;
   const allowed = config.conversationOverrides;
   const models = allowed?.models ?? {};
@@ -30,6 +51,7 @@ export function resolveConversation(config: NotifyConfig, request: ConversationO
     && !modelOptions?.thinkingOptionIds?.includes(request.thinkingOptionId)) return undefined;
 
   return {
+    ...(request.project !== undefined ? { project: request.project } : {}),
     cwd,
     provider,
     modeId: request.modeId ?? (sameModel ? defaults?.modeId : undefined),
@@ -57,7 +79,7 @@ export function createConversations() {
 
   function start(
     event: ConversationEvent,
-    config: Required<NotifyConfig>["conversation"],
+    config: ResolvedConversationTarget,
     create: (options: StartOptions) => Promise<{ id: string }>,
     save: (id: string) => void,
   ): Promise<string> {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decodeAttachment, eventInputSchema } from "../server/event-input.ts";
+import { decodeAttachment, eventInputSchema, maxAttachmentBytes } from "../server/event-input.ts";
 
 const textEvent = { eventKey: "fixture-001", source: "fixture", title: "Test", body: "Hello" };
 
@@ -20,4 +20,20 @@ test("checks attachment filenames and declared content types", () => {
   assert.ok(decodeAttachment(attachment));
   assert.equal(decodeAttachment({ ...attachment, mime: "image/png" }), undefined);
   assert.equal(eventInputSchema.safeParse({ ...textEvent, attachments: [{ ...attachment, name: "../sample.pdf" }] }).success, false);
+});
+
+test("handles 4 MiB attachments cleanly without regex stack overflow and rejects oversized or malformed base64", () => {
+  const header = Buffer.from("%PDF-1.0\n");
+  const exactMax = Buffer.concat([header, Buffer.alloc(maxAttachmentBytes - header.length, 0x20)]);
+  const exactMaxAttachment = { name: "max.pdf", mime: "application/pdf" as const, base64: exactMax.toString("base64") };
+  const decoded = decodeAttachment(exactMaxAttachment);
+  assert.equal(decoded?.length, maxAttachmentBytes);
+  assert.equal(eventInputSchema.safeParse({ ...textEvent, attachments: [exactMaxAttachment, exactMaxAttachment] }).success, true);
+
+  const overMax = Buffer.concat([exactMax, Buffer.from([0x20])]);
+  const overMaxAttachment = { name: "over.pdf", mime: "application/pdf" as const, base64: overMax.toString("base64") };
+  assert.equal(decodeAttachment(overMaxAttachment), undefined);
+
+  const largeInvalid = { name: "bad.pdf", mime: "application/pdf" as const, base64: `${"A".repeat(4 * 1024 * 1024)}!===` };
+  assert.equal(decodeAttachment(largeInvalid), undefined);
 });

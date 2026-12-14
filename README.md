@@ -11,7 +11,7 @@ Your scripts submit events to a local Unix socket, Paseo delivers the alert, and
 
 ## Features
 
-- **Local HTTP-over-Unix-Socket API**: Submit events from `curl`, shell scripts, Python, or Go over an owner-only Unix socket (`submit.sock`) with per-caller bearer tokens, or invoke it from another machine over SSH.
+- **Local HTTP-over-Unix-Socket API**: Submit events from `curl`, shell scripts, Python, or Go over an owner-only Unix socket (`submit.sock`) with per-caller hashed keys, key rotation, and least-privilege policies, or invoke it from another machine over SSH.
 - **Idempotent delivery & explicit retries**: Each event carries a caller-scoped `eventKey` so retries never duplicate notifications; failed deliveries return `503` and can be replayed safely with the same key.
 - **Per-notification tap behavior**: Choose `details` (default) to open the Notification Details screen, or `conversation` to prompt for confirmation before starting a Paseo Agent seeded with the event's source, timestamp, and body — reusing the same conversation across phone and desktop on subsequent taps.
 - **Privacy-first storage & attachments**: Complete event bodies and up to 2 PNG, JPEG, or PDF attachments (4 MiB max each) stay on your server. Mark sensitive events with `sensitive: true` to send a generic push summary.
@@ -55,19 +55,31 @@ Your scripts submit events to a local Unix socket, Paseo delivers the alert, and
 
 ## Quick Start
 
-1. Create the owner-only state directory and `config.json` (use `$PASEO_HOME/paseo-notify` if you run a custom daemon home):
+1. Create the owner-only state directory, generate a structured caller token (`pn_<keyId>.<secret>`), store only its SHA-256 hash in `config.json`, and save the header in a private `curl` credential file (use `$PASEO_HOME/paseo-notify` if you run a custom daemon home):
 
    ```bash
+   umask 077
    mkdir -p -m 700 ~/.paseo/paseo-notify
-   TOKEN=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')
+   TOKEN="pn_backup01.$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+   TOKEN_HASH="sha256:$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
    cat > ~/.paseo/paseo-notify/config.json <<EOF
    {
-     "tokens": {
-       "backup-job": "${TOKEN}"
+     "schemaVersion": 1,
+     "callers": {
+       "backup-job": {
+         "keys": [
+           { "id": "backup01", "tokenHash": "${TOKEN_HASH}" }
+         ]
+       }
      }
    }
    EOF
    chmod 600 ~/.paseo/paseo-notify/config.json
+
+   # Store the caller credential in a 0600 file so it never appears in process args:
+   printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" > ~/.paseo/paseo-notify/backup-job.curl
+   chmod 600 ~/.paseo/paseo-notify/backup-job.curl
+   unset TOKEN TOKEN_HASH
    ```
 
 2. Install the plugin (or reload it if already installed) and check logs:
@@ -83,8 +95,8 @@ Your scripts submit events to a local Unix socket, Paseo delivers the alert, and
 
    ```bash
    curl -sS --unix-socket ~/.paseo/paseo-notify/submit.sock \
+     -K ~/.paseo/paseo-notify/backup-job.curl \
      -X POST http://localhost/v1/notifications \
-     -H "Authorization: Bearer ${TOKEN}" \
      -H "Content-Type: application/json" \
      -d '{
        "eventKey": "backup-2026-12-13",
@@ -96,20 +108,20 @@ Your scripts submit events to a local Unix socket, Paseo delivers the alert, and
 
    # Check accepted / opened status later:
    curl -sS --unix-socket ~/.paseo/paseo-notify/submit.sock \
-     -H "Authorization: Bearer ${TOKEN}" \
+     -K ~/.paseo/paseo-notify/backup-job.curl \
      http://localhost/v1/notifications/<id>
    ```
 
 ## Agent Conversations
 
-To let a notification open a confirmation-gated Agent conversation, configure `conversation` (and optional `conversationOverrides`) in `config.json`, then submit with `"clickBehavior": "conversation"`:
+To let a notification open a confirmation-gated Agent conversation, configure `conversation` (and optional `conversationOverrides`) and enable `policy.conversation.enabled: true` for the caller in `config.json`, then submit with `"clickBehavior": "conversation"`:
 
 ```json
 {
-  "eventKey": "disk-alert-2026-12-13",
-  "source": "disk-monitor",
-  "title": "Root volume at 94%",
-  "body": "/dev/sda1 has 3.1 GB free. Largest growth in /var/log/journal.",
+  "eventKey": "backup-alert-2026-12-13",
+  "source": "backup-job",
+  "title": "Backup volume at 94%",
+  "body": "/srv/ops/backups has 3.1 GB free. Nightly pg_dump could not complete.",
   "severity": "critical",
   "sensitive": true,
   "clickBehavior": "conversation",
@@ -127,7 +139,7 @@ For full `config.json` options, per-notification overrides, attachment encoding,
 
 ```text
 $PASEO_HOME/paseo-notify/   # mode 0700, daemon user only
-├── config.json             # mode 0600 — caller tokens, retention, conversation policy
+├── config.json             # mode 0600 — hashed caller keys & policies, retention, conversation targets
 ├── submit.sock             # mode 0600 — local HTTP-over-Unix-socket submission API
 ├── events.sqlite           # full event bodies, status timestamps, conversation IDs
 └── attachments/            # mode 0700 — content-addressed (SHA-256) PNG/JPEG/PDF files

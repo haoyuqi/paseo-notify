@@ -1,7 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { isAbsolute, join } from "node:path";
 import { attachmentChunkBytes, attachmentChunkRpc, eventDetailRpc, notificationOpenedRpc, startConversationRpc } from "./shared/rpc.ts";
-import { isConversationDirectory, resolveConversation } from "./server/conversations.ts";
 import { loadConfig } from "./server/config.ts";
 import { startRuntime } from "./server/runtime.ts";
 
@@ -43,22 +42,8 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(startConversationRpc, async ({ eventId, confirmed }, { paseo }) => {
-    if (confirmed !== true) throw new Error("Conversation requires user confirmation");
     const runtime = await started;
-    const event = runtime.detail(eventId);
-    if (!event) throw new Error("Notification not found");
-    if (event.conversationId) return { eventId, conversationId: event.conversationId, reused: true };
-    const target = resolveConversation(config, event.conversationOptions);
-    if (!target || !isConversationDirectory(target.cwd)) throw new Error("Conversation workspace or model is unavailable");
-    try {
-      const conversationId = await runtime.conversations.start(
-        event, target, (options) => paseo.agents.create(options),
-        (id) => runtime.saveConversation(event, id),
-      );
-      return { eventId, conversationId, reused: false };
-    } catch {
-      throw new Error("Could not start the conversation");
-    }
+    return runtime.startConversation(eventId, confirmed, (options) => paseo.agents.create(options));
   });
 
   return async () => {

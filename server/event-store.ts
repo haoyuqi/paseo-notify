@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import type { ResolvedConversationTarget } from './conversations.ts';
 import type { ConversationOverrides } from './event-input.ts';
 
 export type EventStatus = 'failed' | 'accepted' | 'opened';
@@ -25,6 +26,7 @@ const eventTable = (name: string, ifNotExists = false) => `
       CHECK (click_behavior IN ('details', 'conversation')),
     attachments TEXT NOT NULL DEFAULT '[]',
     conversation_options TEXT NOT NULL DEFAULT '{}',
+    resolved_conversation_target TEXT,
     UNIQUE (owner_id, idempotency_key)
   )
 `;
@@ -32,7 +34,7 @@ const eventTable = (name: string, ifNotExists = false) => `
 const eventColumns = `
   id, owner_id, idempotency_key, source, title, body, severity, occurred_at,
   status, created_at, accepted_at, opened_at, conversation_id, sensitive,
-  click_behavior, attachments, conversation_options
+  click_behavior, attachments, conversation_options, resolved_conversation_target
 `;
 
 export interface AttachmentMetadata {
@@ -54,6 +56,7 @@ export interface NewEvent {
   clickBehavior?: ClickBehavior;
   attachments?: AttachmentMetadata[];
   conversationOptions?: ConversationOverrides;
+  resolvedConversationTarget?: ResolvedConversationTarget | null;
 }
 
 export interface StoredEvent {
@@ -74,6 +77,7 @@ export interface StoredEvent {
   clickBehavior: ClickBehavior;
   attachments: AttachmentMetadata[];
   conversationOptions: ConversationOverrides;
+  resolvedConversationTarget: ResolvedConversationTarget | null;
 }
 
 /** Durable, caller-scoped storage for submitted events and their lifecycle. */
@@ -98,13 +102,19 @@ export class EventStore {
 
   /** Insert a failed event, or return the original row for this owner's replayed key. */
   submit(input: NewEvent): StoredEvent {
+    return this.submitWithStatus(input).event;
+  }
+
+  /** Insert a failed event and report whether a new row was created vs an existing row was returned. */
+  submitWithStatus(input: NewEvent): { created: boolean; event: StoredEvent } {
     const now = new Date().toISOString();
     const id = randomUUID();
-    this.database.prepare(`
+    const result = this.database.prepare(`
       INSERT INTO events (
         id, owner_id, idempotency_key, source, title, body, severity,
-        occurred_at, status, created_at, sensitive, click_behavior, attachments, conversation_options
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?)
+        occurred_at, status, created_at, sensitive, click_behavior, attachments,
+        conversation_options, resolved_conversation_target
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, ?)
       ON CONFLICT (owner_id, idempotency_key) DO NOTHING
     `).run(
       id,
@@ -120,13 +130,14 @@ export class EventStore {
       input.clickBehavior ?? 'details',
       JSON.stringify(input.attachments ?? []),
       JSON.stringify(input.conversationOptions ?? {}),
+      input.resolvedConversationTarget ? JSON.stringify(input.resolvedConversationTarget) : null,
     );
 
     const row = this.database.prepare(
       'SELECT * FROM events WHERE owner_id = ? AND idempotency_key = ?',
     ).get(input.ownerId, input.idempotencyKey);
     if (!row) throw new Error('Failed to persist event');
-    return this.toEvent(row);
+    return { created: Number(result.changes) === 1, event: this.toEvent(row) };
   }
 
   /** Return an event only when it belongs to ownerId. */
@@ -171,6 +182,15 @@ export class EventStore {
       for (const attachment of attachments) hashes.add(attachment.sha256);
     }
     return hashes;
+  }
+
+  /** Monotonically upgrade an event to sensitive (false -> true only, never downgrades). */
+  upgradeSensitive(ownerId: string, eventId: string): StoredEvent | undefined {
+    this.database.prepare(`
+      UPDATE events SET sensitive = 1
+      WHERE owner_id = ? AND id = ? AND sensitive = 0
+    `).run(ownerId, eventId);
+    return this.get(ownerId, eventId);
   }
 
   /** Record daemon acceptance without moving an already opened event backwards. */
@@ -237,6 +257,9 @@ export class EventStore {
       clickBehavior: row.click_behavior as ClickBehavior,
       attachments: JSON.parse(row.attachments as string) as AttachmentMetadata[],
       conversationOptions: JSON.parse(row.conversation_options as string) as ConversationOverrides,
+      resolvedConversationTarget: row.resolved_conversation_target
+        ? (JSON.parse(row.resolved_conversation_target as string) as ResolvedConversationTarget)
+        : null,
     };
   }
 
@@ -254,6 +277,7 @@ export class EventStore {
       this.ensureColumn('click_behavior', "TEXT NOT NULL DEFAULT 'details'");
       this.ensureColumn('attachments', "TEXT NOT NULL DEFAULT '[]'");
       this.ensureColumn('conversation_options', "TEXT NOT NULL DEFAULT '{}'");
+      this.ensureColumn('resolved_conversation_target', 'TEXT');
 
       const row = this.database.prepare(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'",
@@ -274,7 +298,7 @@ export class EventStore {
             ELSE 'failed'
           END,
           created_at, accepted_at, opened_at, conversation_id, sensitive,
-          click_behavior, attachments, conversation_options
+          click_behavior, attachments, conversation_options, resolved_conversation_target
         FROM events;
         DROP TABLE events;
         ALTER TABLE events_migrated RENAME TO events;
