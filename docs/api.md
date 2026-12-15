@@ -153,7 +153,8 @@ Unknown keys and duplicate JSON keys are rejected.
   "id": "b7f8c3a0-4e1d-4d8c-9f2a-1c3e5a7b9d0f",
   "status": "accepted",
   "acceptedAt": "2026-12-13T01:30:00.123Z",
-  "openedAt": null
+  "openedAt": null,
+  "rateLimit": { "scope": "plugin", "remaining": 2 }
 }
 ```
 
@@ -161,13 +162,32 @@ Unknown keys and duplicate JSON keys are rejected.
 
 - Validation and caller authorization run **before** deduplication or persistence. Unauthorized (`403`) or invalid (`400`) requests are neither stored nor sent.
 - New events receive **one synchronous delivery attempt** through Paseo's notifications API using the event `id` as the push key.
-- If Paseo rejects or rate-limits the delivery, `POST /v1/notifications` returns `503` with `code: "delivery_failed"`. (Transport-level `503` without `delivery_failed` can also occur before application handling; callers should retry uncertain outcomes with the same `eventKey`.)
+- Limits return `429` and delivery transport failures return `503 delivery_failed`. The plugin does not queue or automatically retry. If submitting again, reuse the original `eventKey`.
 - Replaying an `eventKey` whose record is still `failed` **re-authorizes the stored original event** against the caller's current policy (upgrading `sensitive` monotonically if `requireSensitive` was enabled) before retrying delivery with its original push key. Concurrent submissions for the same `eventKey` share one delivery attempt.
 - Replaying an `eventKey` that is already `accepted` or `opened` returns `201` with its current status without sending another push.
 
+### Plugin notification quota
+
+Successful POST and GET responses, application 429 responses and delivery failures include `rateLimit`. Its `scope` is always `plugin`. **`remaining` counts whole notifications available to this caller inside the plugin only.** It is the smaller of the caller and shared plugin balances. Paseo enforces its own limits and can return `paseo_rate_limited` even with a positive plugin balance.
+
+Both buckets start full on startup or reload. The plugin holds 10 tokens and replenishes one every 6 seconds. Each `callerId` holds 3 and replenishes one every 12 seconds across all its keys. Each Paseo send attempt spends one from each bucket, including failed, rate-limited and deduplicated attempts. Lookups, accepted or opened replays and requests joining an in-flight attempt spend no extra tokens. Local limits reject new events before storing events or attachments.
+
+In this HTTP 429 example, Paseo declined delivery while the caller still has two plugin tokens available. The plugin keeps the event as `failed`. The response omits both the `retryAfter` field and the `Retry-After` header.
+
+```json
+{
+  "error": "Request could not be completed",
+  "code": "paseo_rate_limited",
+  "rateLimit": {
+    "scope": "plugin",
+    "remaining": 2
+  }
+}
+```
+
 ### `GET /v1/notifications/:id`
 
-Look up a notification owned by the authenticated caller. Returns `200 OK` with `{ id, status, acceptedAt, openedAt }`. Events owned by another caller return `404`.
+Look up a notification owned by the authenticated caller. Returns `200 OK` with `{ id, status, acceptedAt, openedAt, rateLimit }`. Events owned by another caller return `404`.
 
 ### Error responses
 
@@ -191,6 +211,7 @@ Error responses intentionally return a generic message to avoid leaking filesyst
 | `405` | *(omitted)* | Unsupported HTTP method on a known route (`Allow` header included). |
 | `413` | *(omitted)* | Request body exceeds 12 MiB. |
 | `415` | *(omitted)* | Missing, duplicate, or unsupported `Content-Type` or `Content-Encoding` on `POST`. |
+| `429` | `caller_rate_limited` / `global_rate_limited` / `paseo_rate_limited` | Caller, shared plugin or Paseo notification limit reached. |
 | `503` | `delivery_failed` | Paseo daemon did not accept the notification; retry with the same `eventKey`. |
 
 ## Remote Submission over SSH

@@ -12,7 +12,7 @@ Your scripts submit events to a local Unix socket, Paseo delivers the alert, and
 ## Features
 
 - **Local HTTP-over-Unix-Socket API**: Submit events from `curl`, shell scripts, Python, or Go over an owner-only Unix socket (`submit.sock`) with per-caller hashed keys, key rotation, and least-privilege policies, or invoke it from another machine over SSH.
-- **Idempotent delivery & explicit retries**: Each event carries a caller-scoped `eventKey` so retries never duplicate notifications; failed deliveries return `503` and can be replayed safely with the same key.
+- **Rate limits and idempotency**: The plugin allows bursts of 10 notifications overall and 3 per caller. `rateLimit.remaining` reports the caller’s available plugin quota only. Paseo limits apply separately. Limits return `429` and transport failures return `503`. The plugin never queues or automatically retries. Callers can resubmit with the same `eventKey`.
 - **Per-notification tap behavior**: Choose `details` (default) to open the Notification Details screen, or `conversation` to prompt for confirmation before starting a Paseo Agent seeded with the event's source, timestamp, and body — reusing the same conversation across phone and desktop on subsequent taps.
 - **Privacy-first storage & attachments**: Complete event bodies and up to 2 PNG, JPEG, or PDF attachments (4 MiB max each) stay on your server. Mark sensitive events with `sensitive: true` to send a generic push summary.
 - **Durable lifecycle & automatic retention**: Tracks `failed`, `accepted`, and `opened` states in SQLite across daemon restarts, and sweeps expired daemon-accepted events and unreferenced attachments automatically (default: 30 days).
