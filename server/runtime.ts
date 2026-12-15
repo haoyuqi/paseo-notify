@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, openSync, closeSync, readSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { PluginNotifications } from "@getpaseo/plugin/server";
-import { createAuthenticator } from "./auth.ts";
+import { createAuthenticator, type AuthenticatedCaller } from "./auth.ts";
 import {
   authorizeBasicSubmission,
   authorizeConversationStart,
@@ -10,7 +10,11 @@ import {
   authorizeStoredEventForRetry,
   resolveEffectiveSensitive,
 } from "./authorization.ts";
-import { requirePrivateDirectory, type NotifyConfig } from "./config.ts";
+import {
+  hasUsableSubmissionCredentials,
+  requirePrivateDirectory,
+  type NotifyConfig,
+} from "./config.ts";
 import {
   canonicalConversationDirectory,
   createConversations,
@@ -18,11 +22,32 @@ import {
   type ResolvedConversationTarget,
 } from "./conversations.ts";
 import { sendNotification } from "./delivery.ts";
-import { decodeAttachment, eventInputSchema } from "./event-input.ts";
+import {
+  applyCallerDefaults,
+  decodeAttachment,
+  eventInputSchema,
+  standardWireEventSchema,
+  type EventInput,
+} from "./event-input.ts";
+import { applyCallerMapping, MappingExecutionError } from "./event-mapper.ts";
 import { EventStore, type StoredEvent } from "./event-store.ts";
 import { createRateLimiter } from "./rate-limiter.ts";
 import { sweepRetention } from "./retention.ts";
-import { HttpError, startSubmissionServer, type NotificationStatus } from "./submit-server.ts";
+import {
+  HttpError,
+  startSubmissionServer,
+  type NotificationStatus,
+  type SubmissionServerHandle,
+} from "./submit-server.ts";
+
+export const MAX_FAILED_EVENTS_PER_CALLER = 200;
+export const MAX_FAILED_EVENTS_GLOBAL = 1_000;
+
+export interface StartRuntimeOptions {
+  readonly portOverride?: number;
+  readonly maxFailedEventsPerCaller?: number;
+  readonly maxFailedEventsGlobal?: number;
+}
 
 function status(event: StoredEvent): NotificationStatus {
   return {
@@ -33,7 +58,43 @@ function status(event: StoredEvent): NotificationStatus {
   };
 }
 
-export async function startRuntime(directory: string, config: NotifyConfig, notifications: PluginNotifications) {
+function parseCallerSubmission(caller: AuthenticatedCaller, rawInput: unknown): EventInput {
+  let wire;
+  if (caller.mapping) {
+    try {
+      wire = applyCallerMapping(rawInput, caller.mapping);
+    } catch (error) {
+      if (error instanceof MappingExecutionError) {
+        throw new HttpError(400, "Invalid mapping input", "invalid_mapping_input");
+      }
+      throw new HttpError(400, "Invalid notification", "invalid_notification");
+    }
+  } else {
+    const parsedWire = standardWireEventSchema.safeParse(rawInput);
+    if (!parsedWire.success) {
+      throw new HttpError(400, "Invalid notification", "invalid_notification");
+    }
+    wire = parsedWire.data;
+  }
+
+  const withDefaults = applyCallerDefaults(caller.id, caller.defaults, wire);
+  if (!withDefaults.ok) {
+    throw new HttpError(400, "Invalid conversation options", withDefaults.reason);
+  }
+
+  const canonical = eventInputSchema.safeParse(withDefaults.candidate);
+  if (!canonical.success) {
+    throw new HttpError(400, "Invalid notification", "invalid_notification");
+  }
+  return canonical.data;
+}
+
+export async function startRuntime(
+  directory: string,
+  config: NotifyConfig,
+  notifications: PluginNotifications,
+  options: StartRuntimeOptions = {},
+) {
   requirePrivateDirectory(directory);
   const attachmentDirectory = join(directory, "attachments");
   mkdirSync(attachmentDirectory, { recursive: true, mode: 0o700 });
@@ -43,6 +104,8 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
   const authenticator = createAuthenticator(config);
   const limits = createRateLimiter();
   const deliveryAttempts = new Map<string, Promise<StoredEvent>>();
+  const maxFailedPerCaller = options.maxFailedEventsPerCaller ?? MAX_FAILED_EVENTS_PER_CALLER;
+  const maxFailedGlobal = options.maxFailedEventsGlobal ?? MAX_FAILED_EVENTS_GLOBAL;
 
   function isAccepted(event: StoredEvent): boolean {
     return Boolean(event.acceptedAt) || event.status === "accepted" || event.status === "opened";
@@ -96,21 +159,17 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
     return status(await deliverOnce(eventToDeliver));
   }
 
-  let socket: Awaited<ReturnType<typeof startSubmissionServer>> | undefined;
+  let serverHandle: SubmissionServerHandle | undefined;
   try {
-    if (Object.keys(config.callers).length > 0) {
-      socket = await startSubmissionServer({
-        socketPath: config.socketPath ?? join(directory, "submit.sock"),
+    if (hasUsableSubmissionCredentials(config)) {
+      serverHandle = await startSubmissionServer({
+        host: config.listen.host,
+        port: options.portOverride ?? config.listen.port,
         remaining: limits.remaining,
         authenticate: (headers) => authenticator.authenticate(headers),
         async submit(caller, input) {
-          // 4. Basic schema validation
-          const parsed = eventInputSchema.safeParse(input);
-          if (!parsed.success) throw new HttpError(400, "Invalid notification", "invalid_notification");
-          const event = parsed.data;
-          if (event.clickBehavior === "details" && event.conversation !== undefined) {
-            throw new HttpError(400, "Invalid conversation options", "invalid_conversation_options");
-          }
+          // 4. Input parsing, mapping, caller defaults, and canonical validation
+          const event = parseCallerSubmission(caller, input);
 
           // 5. Stage 1 authorization (caller capabilities)
           const basicAuth = authorizeBasicSubmission(config, caller, event);
@@ -121,6 +180,7 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
 
           // 6-7. Conversation target resolution & Stage 2 authorization
           let resolvedTarget: ResolvedConversationTarget | null = null;
+          let conversationPrompt: string | null = null;
           if (event.clickBehavior === "conversation") {
             const target = resolveConversation(config, event.conversation ?? {});
             if (!target) {
@@ -136,6 +196,7 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
               throw new HttpError(400, "Invalid conversation options", "invalid_conversation_options");
             }
             resolvedTarget = { ...target, cwd: canonicalCwd };
+            conversationPrompt = caller.defaults?.prompt ?? null;
           }
 
           // 8b. Attachment decoding & deep validation
@@ -146,6 +207,12 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
           const previous = store.getByKey(caller.id, event.eventKey);
           if (previous) {
             return handleExistingEvent(caller, previous);
+          }
+
+          // 11. Storage admission check for retained unaccepted (failed) events
+          const failedCounts = store.countFailedEvents(caller.id);
+          if (failedCounts.caller >= maxFailedPerCaller || failedCounts.global >= maxFailedGlobal) {
+            throw new HttpError(503, "Notification storage capacity reached", "storage_capacity_reached");
           }
 
           // No await between this preflight and deliverOnce, which charges once per attempt.
@@ -173,9 +240,11 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
             severity: event.severity,
             occurredAt: event.occurredAt ?? new Date().toISOString(),
             sensitive: effectiveSensitive,
+            tags: event.tags,
             clickBehavior: event.clickBehavior,
             conversationOptions: event.conversation,
             resolvedConversationTarget: resolvedTarget,
+            conversationPrompt,
             attachments,
           });
           if (!created) {
@@ -191,6 +260,8 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
           return event && status(event);
         },
       });
+    } else if (Object.keys(config.callers).length > 0) {
+      console.warn("Paseo Notify submission listener not started: no usable caller credentials configured");
     }
   } catch (error) {
     store.close();
@@ -210,6 +281,7 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
   retentionTimer.unref();
 
   return {
+    address: serverHandle?.address,
     conversations,
     detail(id: string) {
       return store.getById(id);
@@ -260,7 +332,7 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
     },
     async close() {
       clearInterval(retentionTimer);
-      await socket?.close();
+      await serverHandle?.close();
       await Promise.allSettled(deliveryAttempts.values());
       await conversations.drain();
       store.close();

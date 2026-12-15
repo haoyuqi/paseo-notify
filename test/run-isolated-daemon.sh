@@ -5,6 +5,7 @@ PASEO_HOME="$(mktemp -d /tmp/paseo-notify-ci.XXXXXX)"
 export PASEO_NOTIFY_TEST_HOME="$PASEO_HOME"
 export PASEO_NOTIFY_TEST_CLI_VERSION="${PASEO_NOTIFY_TEST_CLI_VERSION:-0.20.3}"
 export PASEO_NOTIFY_TEST_ENDPOINT="${PASEO_NOTIFY_TEST_ENDPOINT:-127.0.0.1:16767}"
+export PASEO_NOTIFY_TEST_HTTP_PORT="${PASEO_NOTIFY_TEST_HTTP_PORT:-16766}"
 cleanup() {
   paseo daemon stop --home "$PASEO_HOME" >/dev/null 2>&1 || true
   rm -rf -- "$PASEO_HOME"
@@ -27,19 +28,24 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const home = process.env.PASEO_NOTIFY_TEST_HOME;
 const token = process.env.PASEO_NOTIFY_FIXTURE_TOKEN;
+const port = Number(process.env.PASEO_NOTIFY_TEST_HTTP_PORT ?? "16766");
 const tokenHash = `sha256:${createHash("sha256").update(token, "utf8").digest("hex")}`;
 const directory = join(home, "paseo-notify");
+const callersDir = join(directory, "callers");
 mkdirSync(directory, { recursive: true, mode: 0o700 });
+mkdirSync(callersDir, { recursive: true, mode: 0o700 });
 writeFileSync(join(directory, "config.json"), JSON.stringify({
-  schemaVersion: 1,
-  socketPath: join(directory, "submit.sock"),
-  callers: {
-    fixture: {
-      keys: [{ id: "fix001", tokenHash }],
-      policy: {
-        allowAttachments: true,
-      },
-    },
+  schemaVersion: 2,
+  listen: { host: "127.0.0.1", port },
+}), { mode: 0o600 });
+writeFileSync(join(callersDir, "fixture.json"), JSON.stringify({
+  schemaVersion: 2,
+  keys: [{ id: "fix001", tokenHash }],
+  policy: {
+    allowAttachments: true,
+  },
+  defaults: {
+    tags: ["ci"],
   },
 }), { mode: 0o600 });
 NODE

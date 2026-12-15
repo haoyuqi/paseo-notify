@@ -31,6 +31,7 @@ export default function contribute(server: PluginServerContext) {
       conversationId: event.conversationId,
       clickBehavior: event.clickBehavior,
       sensitive: event.sensitive,
+      tags: event.tags,
       attachments: event.attachments.map(({ name, mime, size }) => ({ name, mime, size })),
     });
   });

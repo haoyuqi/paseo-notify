@@ -1,23 +1,29 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { chmod, lstat, unlink } from 'node:fs/promises';
-import { createConnection } from 'node:net';
-import { dirname } from 'node:path';
+import type { AddressInfo, Socket } from 'node:net';
 import type { AuthenticatedCaller, AuthResult } from './auth.ts';
 import type { EventStatus } from './event-store.ts';
+import { IngressLimiter } from './ingress-limiter.ts';
+import {
+  DEFAULT_LISTEN_HOST,
+  DEFAULT_LISTEN_PORT,
+  normalizeRemoteAddress,
+  parsePrivateListenHost,
+} from './listen-address.ts';
 import { parseStrictJson } from './strict-json.ts';
 
-const MAX_BODY_BYTES = 12 * 1024 * 1024;
-const MAX_SOCKET_PATH_BYTES = process.platform === 'darwin' ? 103 : 107;
 const GENERIC_ERROR = 'Request could not be completed';
+const UUID_ROUTE_PATTERN = /^\/v1\/notifications\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const EARLY_CLOSE_STATUSES = new Set([400, 401, 403, 404, 405, 411, 413, 415, 417, 429]);
 
 export type AuditRoute = 'submit' | 'status' | 'unknown';
 
 export interface AuditLogEntry {
-  readonly event: 'auth_failed' | 'authz_denied';
+  readonly event: 'auth_failed' | 'authz_denied' | 'ingress_throttled';
   readonly route: AuditRoute;
   readonly method: string;
   readonly status: number;
   readonly reason: string;
+  readonly remoteAddress: string;
   readonly callerId?: string;
   readonly keyId?: string;
 }
@@ -33,23 +39,39 @@ export class HttpError extends Error {
   readonly status: number;
   readonly code?: string;
   readonly headers?: Record<string, string>;
+  readonly closeConnection?: boolean;
 
-  constructor(status: number, message: string, code?: string, headers?: Record<string, string>) {
+  constructor(
+    status: number,
+    message: string,
+    code?: string,
+    headers?: Record<string, string>,
+    closeConnection?: boolean,
+  ) {
     super(message);
     this.name = 'HttpError';
     this.status = status;
     this.code = code;
     this.headers = headers;
+    this.closeConnection = closeConnection;
   }
 }
 
 export interface SubmissionServerOptions {
-  socketPath: string;
+  host?: string;
+  port?: number;
   authenticate(headerValues: readonly string[] | undefined): AuthResult;
   submit(caller: AuthenticatedCaller, input: unknown): Promise<NotificationStatus>;
   lookup(caller: AuthenticatedCaller, id: string): NotificationStatus | undefined;
   remaining?: (callerId: string) => number;
   onAudit?: (entry: AuditLogEntry) => void;
+  ingressLimiter?: IngressLimiter;
+  shutdownTimeoutMs?: number;
+}
+
+export interface SubmissionServerHandle {
+  readonly address: { readonly host: string; readonly port: number };
+  close(): Promise<void>;
 }
 
 function toNotificationStatusDto(value: NotificationStatus): NotificationStatus {
@@ -61,11 +83,18 @@ function toNotificationStatusDto(value: NotificationStatus): NotificationStatus 
   };
 }
 
-function classifyRoute(pathname: string): { route: AuditRoute; rawId?: string } {
-  if (pathname === '/v1/notifications') return { route: 'submit' };
-  const match = pathname.match(/^\/v1\/notifications\/([^/]+)$/);
-  if (match) return { route: 'status', rawId: match[1] };
-  return { route: 'unknown' };
+function classifyExactRoute(rawUrl: string | undefined): { valid: boolean; route: AuditRoute; eventId?: string } {
+  if (!rawUrl || !rawUrl.startsWith('/') || /[\s?#\u0000-\u001f\u007f]/.test(rawUrl)) {
+    return { valid: false, route: 'unknown' };
+  }
+  if (rawUrl === '/v1/notifications') {
+    return { valid: true, route: 'submit' };
+  }
+  const match = UUID_ROUTE_PATTERN.exec(rawUrl);
+  if (match) {
+    return { valid: true, route: 'status', eventId: match[1] };
+  }
+  return { valid: true, route: 'unknown' };
 }
 
 function send(
@@ -79,12 +108,20 @@ function send(
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(payload),
     'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
     ...extraHeaders,
   });
   response.end(payload);
 }
 
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
+function hasValidHostHeader(request: IncomingMessage): boolean {
+  const hostHeaders = request.headersDistinct.host;
+  if (!hostHeaders || hostHeaders.length !== 1) return false;
+  const value = hostHeaders[0]!;
+  return value.length > 0 && !/[\s\u0000-\u001f\u007f]/.test(value);
+}
 
 function hasValidJsonContentType(request: IncomingMessage): boolean {
   const values = request.headersDistinct['content-type'];
@@ -100,22 +137,60 @@ function hasValidJsonContentType(request: IncomingMessage): boolean {
   return true;
 }
 
-async function readJson(request: IncomingMessage): Promise<unknown> {
+function validatePostFraming(request: IncomingMessage, maxBodyBytes: number): void {
+  if (request.headersDistinct.trailer) {
+    throw new HttpError(400, GENERIC_ERROR, undefined, undefined, true);
+  }
   const lengthHeaders = request.headersDistinct['content-length'];
-  if (lengthHeaders && lengthHeaders.length > 1) {
-    throw new HttpError(400, GENERIC_ERROR);
+  const teHeaders = request.headersDistinct['transfer-encoding'];
+
+  if (lengthHeaders && teHeaders) {
+    throw new HttpError(400, GENERIC_ERROR, undefined, undefined, true);
   }
-  const rawLength = lengthHeaders?.[0];
-  if (rawLength && (!/^\d+$/.test(rawLength) || Number(rawLength) > MAX_BODY_BYTES)) {
-    throw new HttpError(413, GENERIC_ERROR);
+  if (!lengthHeaders && !teHeaders) {
+    throw new HttpError(411, GENERIC_ERROR, 'length_required', undefined, true);
   }
+  if (lengthHeaders) {
+    if (lengthHeaders.length > 1) {
+      throw new HttpError(400, GENERIC_ERROR, undefined, undefined, true);
+    }
+    const rawLength = lengthHeaders[0]!.trim();
+    if (!/^\d+$/.test(rawLength)) {
+      throw new HttpError(400, GENERIC_ERROR, undefined, undefined, true);
+    }
+    if (Number(rawLength) > maxBodyBytes) {
+      throw new HttpError(413, GENERIC_ERROR, 'payload_too_large', undefined, true);
+    }
+  }
+  if (teHeaders) {
+    if (teHeaders.length !== 1 || teHeaders[0]!.trim().toLowerCase() !== 'chunked') {
+      throw new HttpError(400, GENERIC_ERROR, undefined, undefined, true);
+    }
+  }
+}
+
+function hasGetBodyHeaders(request: IncomingMessage): boolean {
+  const teHeaders = request.headersDistinct['transfer-encoding'];
+  if (teHeaders && teHeaders.length > 0) return true;
+  const lengthHeaders = request.headersDistinct['content-length'];
+  if (!lengthHeaders || lengthHeaders.length === 0) return false;
+  if (lengthHeaders.length > 1) return true;
+  return lengthHeaders[0]!.trim() !== '0';
+}
+
+async function readJson(request: IncomingMessage, maxBodyBytes: number): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buffer.length;
-    if (size > MAX_BODY_BYTES) throw new HttpError(413, GENERIC_ERROR);
+    if (size > maxBodyBytes) {
+      throw new HttpError(413, GENERIC_ERROR, 'payload_too_large', undefined, true);
+    }
     chunks.push(buffer);
+  }
+  if (request.rawTrailers.length > 0) {
+    throw new HttpError(400, GENERIC_ERROR, undefined, undefined, true);
   }
   try {
     return parseStrictJson(utf8Decoder.decode(Buffer.concat(chunks)));
@@ -124,109 +199,130 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   }
 }
 
-function respondError(response: ServerResponse, error: unknown, rateLimit?: { scope: string; remaining: number }): void {
+function respondError(
+  response: ServerResponse,
+  error: unknown,
+  rateLimit?: { scope: string; remaining: number },
+  forceClose = false,
+): void {
   const status = error instanceof HttpError ? error.status : 500;
   const code = error instanceof HttpError ? error.code : undefined;
-  const headers = error instanceof HttpError ? error.headers : undefined;
-  send(response, status, { error: GENERIC_ERROR, code, rateLimit }, headers);
-}
-
-async function isPrivateOwnedDirectory(path: string, uid: number): Promise<boolean> {
-  const directory = await lstat(dirname(path)).catch(() => undefined);
-  return Boolean(directory?.isDirectory() && !directory.isSymbolicLink()
-    && directory.uid === uid && (directory.mode & 0o077) === 0);
-}
-
-async function recoverStaleSocket(path: string, observed: Awaited<ReturnType<typeof lstat>>): Promise<boolean> {
-  const uid = process.getuid?.();
-  if (uid === undefined || !observed.isSocket() || observed.uid !== uid
-    || !(await isPrivateOwnedDirectory(path, uid))) return false;
-
-  const connectionResult = await new Promise<'connected' | 'refused' | 'other'>((resolve) => {
-    const connection = createConnection(path);
-    connection.once('connect', () => {
-      connection.destroy();
-      resolve('connected');
-    });
-    connection.once('error', (error: NodeJS.ErrnoException) => {
-      connection.destroy();
-      resolve(error.code === 'ECONNREFUSED' ? 'refused' : 'other');
-    });
-  });
-  if (connectionResult !== 'refused') return false;
-
-  // Recheck both the containing directory and socket inode after the failed connect.
-  if (!(await isPrivateOwnedDirectory(path, uid))) return false;
-  const current = await lstat(path).catch(() => undefined);
-  if (!current) return true;
-  if (!current.isSocket() || current.uid !== uid || current.dev !== observed.dev || current.ino !== observed.ino) {
-    return false;
+  const extraHeaders: Record<string, string> = {
+    ...(error instanceof HttpError ? error.headers : undefined),
+  };
+  if (forceClose || (error instanceof HttpError && error.closeConnection) || EARLY_CLOSE_STATUSES.has(status)) {
+    extraHeaders.connection = 'close';
   }
-  await unlink(path);
-  return true;
+  send(response, status, { error: GENERIC_ERROR, code, rateLimit }, extraHeaders);
 }
 
 function defaultAuditLogger(entry: AuditLogEntry): void {
   console.warn(JSON.stringify(entry));
 }
 
-export async function startSubmissionServer(options: SubmissionServerOptions): Promise<{ close(): Promise<void> }> {
+export async function startSubmissionServer(options: SubmissionServerOptions): Promise<SubmissionServerHandle> {
   const audit = options.onAudit ?? defaultAuditLogger;
-  const uid = process.getuid?.();
-  if (Buffer.byteLength(options.socketPath, 'utf8') > MAX_SOCKET_PATH_BYTES) {
-    throw new Error('Socket path exceeds platform length limit');
+  const ingress = options.ingressLimiter ?? new IngressLimiter();
+  const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 5_000;
+
+  const rawHost = options.host ?? DEFAULT_LISTEN_HOST;
+  const parsedHost = parsePrivateListenHost(rawHost);
+  if (!parsedHost) {
+    throw new Error('Submission server listen host must be a private IPv4 or IPv6 literal');
   }
-  if (uid === undefined || !(await isPrivateOwnedDirectory(options.socketPath, uid))) {
-    throw new Error('Socket parent directory must be private and owned by the daemon user');
+  const port = options.port ?? DEFAULT_LISTEN_PORT;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error('Submission server port must be an integer from 0 to 65535');
   }
+
+  const activeSockets = new Set<Socket>();
 
   const server = createServer({
     connectionsCheckingInterval: 1_000,
     maxHeaderSize: 16_384,
   }, (request, response) => {
+    const remoteAddress = normalizeRemoteAddress(request.socket.remoteAddress);
     let callerId: string | undefined;
+    let bodyConsumed = false;
+
     function quota() {
       if (!callerId || !options.remaining) return undefined;
       return { scope: 'plugin', remaining: options.remaining(callerId) };
     }
+
     void (async () => {
       const method = request.method ?? 'UNKNOWN';
-      let pathname = '/';
-      let urlValid = true;
-      try {
-        pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
-      } catch {
-        urlValid = false;
+      if (!hasValidHostHeader(request) || request.headersDistinct.upgrade) {
+        throw new HttpError(400, GENERIC_ERROR, undefined, undefined, true);
       }
-      const { route, rawId } = urlValid ? classifyRoute(pathname) : { route: 'unknown' as const };
+      if (request.headersDistinct.expect) {
+        throw new HttpError(417, GENERIC_ERROR, undefined, undefined, true);
+      }
+
+      const routeInfo = classifyExactRoute(request.url);
+      const { route } = routeInfo;
+
+      const throttle = ingress.isAuthThrottled(remoteAddress);
+      if (throttle.throttled) {
+        audit({
+          event: 'ingress_throttled',
+          route,
+          method,
+          status: 429,
+          reason: 'auth_failure_rate_limited',
+          remoteAddress,
+        });
+        throw new HttpError(
+          429,
+          GENERIC_ERROR,
+          'ingress_rate_limited',
+          throttle.retryAfterSeconds ? { 'retry-after': String(throttle.retryAfterSeconds) } : undefined,
+          true,
+        );
+      }
 
       const auth = options.authenticate(request.headersDistinct.authorization);
       if (!auth.ok) {
+        ingress.recordAuthFailure(remoteAddress);
         audit({
           event: 'auth_failed',
           route,
           method,
           status: 401,
           reason: auth.reason,
+          remoteAddress,
           ...(auth.callerId ? { callerId: auth.callerId } : {}),
           ...(auth.keyId ? { keyId: auth.keyId } : {}),
         });
-        throw new HttpError(401, GENERIC_ERROR, undefined, { 'www-authenticate': 'Bearer' });
+        throw new HttpError(401, GENERIC_ERROR, undefined, { 'www-authenticate': 'Bearer' }, true);
       }
-      if (!urlValid) {
-        throw new HttpError(400, GENERIC_ERROR);
+
+      if (!routeInfo.valid) {
+        throw new HttpError(400, GENERIC_ERROR, undefined, undefined, true);
       }
+
       const { caller } = auth;
       callerId = caller.id;
 
       if (route === 'submit') {
         if (method !== 'POST') {
-          throw new HttpError(405, GENERIC_ERROR, undefined, { allow: 'POST' });
+          throw new HttpError(405, GENERIC_ERROR, undefined, { allow: 'POST' }, true);
         }
+        validatePostFraming(request, caller.maxBodyBytes);
         if (!hasValidJsonContentType(request)) {
-          throw new HttpError(415, GENERIC_ERROR);
+          throw new HttpError(415, GENERIC_ERROR, 'unsupported_media_type', undefined, true);
         }
-        const input = await readJson(request);
+        const releaseBodyRead = ingress.admitBodyRead(caller.id);
+        if (!releaseBodyRead) {
+          throw new HttpError(429, GENERIC_ERROR, 'ingress_rate_limited', undefined, true);
+        }
+        let input: unknown;
+        try {
+          input = await readJson(request, caller.maxBodyBytes);
+          bodyConsumed = true;
+        } finally {
+          releaseBodyRead();
+        }
         try {
           const result = await options.submit(caller, input);
           send(response, 201, { ...toNotificationStatusDto(result), rateLimit: quota() });
@@ -239,6 +335,7 @@ export async function startSubmissionServer(options: SubmissionServerOptions): P
               method,
               status: 403,
               reason: error.code ?? 'forbidden',
+              remoteAddress,
               callerId: caller.id,
               keyId: caller.keyId,
             });
@@ -249,20 +346,28 @@ export async function startSubmissionServer(options: SubmissionServerOptions): P
 
       if (route === 'status') {
         if (method !== 'GET') {
-          throw new HttpError(405, GENERIC_ERROR, undefined, { allow: 'GET' });
+          throw new HttpError(405, GENERIC_ERROR, undefined, { allow: 'GET' }, true);
         }
-        let id: string;
-        try { id = decodeURIComponent(rawId!); } catch { throw new HttpError(404, GENERIC_ERROR); }
-        const result = options.lookup(caller, id);
+        if (hasGetBodyHeaders(request)) {
+          throw new HttpError(400, GENERIC_ERROR, undefined, undefined, true);
+        }
+        bodyConsumed = true;
+        const result = options.lookup(caller, routeInfo.eventId!);
         if (result === undefined) throw new HttpError(404, GENERIC_ERROR);
         send(response, 200, { ...toNotificationStatusDto(result), rateLimit: quota() });
         return;
       }
 
-      throw new HttpError(404, GENERIC_ERROR);
+      throw new HttpError(404, GENERIC_ERROR, undefined, undefined, true);
     })().catch((error: unknown) => {
-      if (!response.headersSent) respondError(response, error, error instanceof HttpError && [429, 503].includes(error.status) ? quota() : undefined);
-      else response.destroy();
+      if (!response.headersSent) {
+        const exposeQuota = error instanceof HttpError
+          && (error.status === 429 || error.status === 503)
+          && error.code !== 'ingress_rate_limited';
+        respondError(response, error, exposeQuota ? quota() : undefined, !bodyConsumed);
+      } else {
+        response.destroy();
+      }
     });
   });
 
@@ -270,60 +375,80 @@ export async function startSubmissionServer(options: SubmissionServerOptions): P
   server.requestTimeout = 30_000;
   server.keepAliveTimeout = 5_000;
   server.maxRequestsPerSocket = 100;
-  // Disable Node's silent header-count truncation so duplicate-header checks always see all headers
-  // within the 16 KiB maxHeaderSize cap.
   server.maxHeadersCount = 0;
+  server.maxConnections = 64;
 
-  // Refuse to replace an existing path; clean only the socket this server created.
-  let socketIdentity: { dev: number; ino: number } | undefined;
-  try {
-    const existing = await lstat(options.socketPath).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return undefined;
-      throw error;
-    });
-    if (existing && !(await recoverStaleSocket(options.socketPath, existing))) {
-      throw new Error('Socket path already exists');
+  server.on('connection', (socket) => {
+    const release = ingress.admitConnection(socket.remoteAddress);
+    if (!release) {
+      socket.destroy();
+      return;
     }
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(options.socketPath, () => {
-        server.removeListener('error', reject);
-        resolve();
-      });
+    activeSockets.add(socket);
+    socket.once('close', () => {
+      activeSockets.delete(socket);
+      release();
     });
-    const createdSocket = await lstat(options.socketPath);
-    if (!createdSocket.isSocket()) throw new Error('Socket path was replaced during startup');
-    socketIdentity = { dev: createdSocket.dev, ino: createdSocket.ino };
-    await chmod(options.socketPath, 0o600);
-  } catch (error) {
-    await new Promise<void>((resolve) => server.close(() => resolve())).catch(() => undefined);
-    if (socketIdentity) {
-      const current = await lstat(options.socketPath).catch((statError: NodeJS.ErrnoException) => {
-        if (statError.code === 'ENOENT') return undefined;
-        throw statError;
-      });
-      if (current?.isSocket() && current.dev === socketIdentity.dev && current.ino === socketIdentity.ino) {
-        await unlink(options.socketPath);
-      }
+  });
+
+  server.on('checkContinue', (_request, response) => {
+    send(response, 417, { error: GENERIC_ERROR }, { connection: 'close' });
+  });
+
+  server.on('clientError', (_error, socket) => {
+    if (socket.writable && !socket.destroyed) {
+      socket.end(
+        'HTTP/1.1 400 Bad Request\r\n'
+        + 'Content-Type: application/json; charset=utf-8\r\n'
+        + 'Cache-Control: no-store\r\n'
+        + 'X-Content-Type-Options: nosniff\r\n'
+        + 'Connection: close\r\n'
+        + '\r\n'
+        + JSON.stringify({ error: GENERIC_ERROR }),
+      );
+    } else {
+      socket.destroy();
     }
-    throw error;
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen({
+      host: parsedHost.host,
+      port,
+      ...(parsedHost.family === 6 ? { ipv6Only: true } : {}),
+    }, () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+
+  const bound = server.address() as AddressInfo | null;
+  if (!bound || typeof bound === 'string') {
+    server.close();
+    throw new Error('Submission server did not bind to an IP address');
   }
 
   let closed = false;
   return {
+    address: { host: bound.address, port: bound.port },
     close: async () => {
       if (closed) return;
       closed = true;
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => error ? reject(error) : resolve());
+      server.closeIdleConnections?.();
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          for (const socket of activeSockets) {
+            socket.destroy();
+          }
+          resolve();
+        }, shutdownTimeoutMs);
+        timer.unref();
+        server.close(() => {
+          clearTimeout(timer);
+          resolve();
+        });
       });
-      const socket = await lstat(options.socketPath).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return undefined;
-        throw error;
-      });
-      if (socket?.isSocket() && socket.dev === socketIdentity?.dev && socket.ino === socketIdentity.ino) {
-        await unlink(options.socketPath);
-      }
     },
   };
 }

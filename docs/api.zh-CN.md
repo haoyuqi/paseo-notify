@@ -2,231 +2,204 @@
 
 [English](api.md) | **简体中文**
 
-本文档提供 `paseo-notify` 完整的 `config.json` 配置字段、调用方认证与权限策略、Unix Socket HTTP 接口、对话覆盖白名单、附件校验规则以及错误码说明。
+本文档介绍 `paseo-notify`（`schemaVersion: 2`）的 `config.json` 与 `callers/<callerId>.json` 完整配置格式、调用方认证与权限策略、声明式字段映射、HTTP 接口、会话覆盖规则、附件校验与错误码。
 
-## 配置说明（`config.json`）
+## 配置目录结构（`schemaVersion: 2`）
 
-文件路径：`$PASEO_HOME/paseo-notify/config.json`（默认 `~/.paseo/paseo-notify/config.json`）。
+```text
+$PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
+├── config.json                  # 权限 0600 或 0400 — 全局监听地址、保留期、会话目标
+├── callers/                     # 权限 0700 — 每个调用方一个 <callerId>.json（权限 0600 或 0400）
+│   ├── backup-job.json
+│   └── alertmanager.json
+├── events.sqlite
+└── attachments/                 # 权限 0700
+```
 
-状态目录与配置文件的属主必须为 Paseo daemon 运行用户，且仅属主可访问（目录 `0700`，文件 `0600`）。配置采用严格校验，未知字段与重复 JSON 键均会被拒绝。同一操作系统 UID 下的进程共享宿主机文件系统信任边界；调用方凭据用于提供逻辑隔离与按调用方的最小权限策略控制。
+- 所有目录必须归 daemon 用户所有、非符号链接、精确权限 `0700`。
+- 所有配置文件（`config.json` 与 `callers/*.json`）使用 `O_NOFOLLOW` 打开并通过 `fstat` 校验：必须为普通文件、归 daemon 用户所有、精确权限 `0600` 或 `0400`、单文件 ≤ 64 KiB（最多 128 个调用方文件）。
+- 未知字段、重复 JSON 键（含转义重复键）、`__proto__` 及不支持的 `schemaVersion` 都会导致启动失败，且错误信息不泄露凭据或敏感路径。
+- **从 `schemaVersion: 1` 迁移**：已移除 `socketPath` 与 `config.json` 内联 `callers`。请将每个调用方拆分到 `callers/<callerId>.json` 并添加 `"schemaVersion": 2`，同时保持原 `<callerId>` 文件名不变（`callerId` 是持久的事件归属身份，切勿将已删除的 `callerId` 复用给其他服务）。
 
-### 顶层字段表
+### 全局 `config.json`
 
-| 配置项 | 类型 | 必填 | 约束与行为 |
+| 字段 | 类型 | 必填 | 约束与说明 |
 | --- | --- | --- | --- |
-| `schemaVersion` | `1` | 是 | 必填整数 `1`。旧版 `tokens` 配置会被直接拒绝。 |
-| `callers` | `Record<string, CallerConfig>` | 是 | 不可变调用方 ID（`^[a-zA-Z0-9._-]{1,128}$`）到调用方配置的映射。允许空对象 `{}`（不启动提交 Socket，同时保留 Paseo 历史通知查询 RPC）。 |
-| `socketPath` | `string` | 否 | Unix Socket 绝对路径。父目录必须仅属主可访问（`0700`）且满足平台路径字节长度上限。默认：`$PASEO_HOME/paseo-notify/submit.sock`（权限 `0600`）。 |
-| `retentionDays` | `number` | 否 | `1`–`365` 的整数（默认 `30`）。启动时及每小时清理 `acceptedAt` 早于保留期的已接受事件，并清理无引用附件文件；`failed` 记录会保留以供显式重试。 |
-| `conversation` | `object` | 否 | `clickBehavior: "conversation"` 的默认目标：`{ cwd, provider, modeId?, thinkingOptionId? }`。`cwd` 必须为已存在的绝对目录；`provider` 格式为 `<provider>/<model>`（`^[^/\s]+/[^\s]+$`，最长 256 字符）；`modeId` 与 `thinkingOptionId` 匹配 `^[A-Za-z0-9._-]{1,128}$`。 |
-| `conversationOverrides` | `object` | 否 | 单条通知覆盖参数白名单：`projects`（别名 → 绝对目录路径）与 `models`（`<provider>/<model>` → `{ modeIds?, thinkingOptionIds? }`）。 |
+| `schemaVersion` | `2` | 是 | 必须为整数 `2`。拒绝 `schemaVersion: 1`、`socketPath` 与内联 `callers`。 |
+| `listen` | `object` | 否 | `{ host?, port? }`，默认 `{ "host": "127.0.0.1", "port": 6766 }`。`port` 为 `1`–`65535`；`host` 必须为私网 IPv4（`127.0.0.0/8`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`100.64.0.0/10`）或私网 IPv6（`::1`、`fc00::/7`）字面量，禁止 `0.0.0.0`、`::`、主机名、链路本地、组播、IPv4 映射 IPv6、zone ID 与公网 IP。 |
+| `retentionDays` | `number` | 否 | 整数 `1`–`365`（默认 `30`）。按 `acceptedAt` 清理过期已接受事件与孤立附件；`failed` 记录保留以供显式重试。 |
+| `conversation` | `object` | 否 | `clickBehavior: "conversation"` 的默认 Agent 目标：`{ cwd, provider, modeId?, thinkingOptionId? }`。 |
+| `conversationOverrides` | `object` | 否 | 可选覆盖白名单：`projects`（别名 → 绝对目录）与 `models`（`<provider>/<model>` → `{ modeIds?, thinkingOptionIds? }`）。 |
 
-### 调用方与密钥字段（`callers.<callerId>`）
+### 调用方配置 `callers/<callerId>.json`
 
-| 字段 | 类型 | 默认值 | 约束与行为 |
+文件名主干 `<callerId>`（必须小写 `.json`、匹配 `^[a-zA-Z0-9._-]{1,128}$`、禁止大小写冲突和保留名）即不可变的调用方 ID。若 `callers/` 不存在或没有任何可用凭据（已启用且未吊销、未过期的密钥），插件不启动 HTTP 监听，但仍保留 Paseo 历史详情 RPC。
+
+| 字段 | 类型 | 默认值 | 约束与说明 |
 | --- | --- | --- | --- |
-| `enabled` | `boolean` | `true` | 为 `false` 时拒绝该调用方的所有认证请求，并禁止为其历史事件首次创建 Agent（已创建的对话仍允许 Paseo 用户复用）。 |
-| `keys` | `KeyConfig[]` | *（必填）* | `0`–`5` 个 Key，支持零停机平滑轮换。每项为 `{ id, tokenHash, expiresAt?, revokedAt? }`。`id`（`^[A-Za-z0-9_-]{4,32}$`）与 `tokenHash`（`^sha256:[0-9a-f]{64}$`）在所有调用方间全局唯一。`revokedAt` 一旦设置立即吊销；`expiresAt` 每次请求按服务端时间实时校验。 |
-| `policy.allowedSources` | `string[]` | `[callerId]` | 非空去重的允许 `source` 列表。 |
-| `policy.allowAttachments` | `boolean` | `false` | 必须显式设为 `true` 才允许提交附件。 |
+| `schemaVersion` | `2` | *（必填）* | 必须为整数 `2`。 |
+| `enabled` | `boolean` | `true` | 为 `false` 时拒绝认证请求，并禁止为该调用方的历史事件首次创建 Agent（已有会话仍可复用）。 |
+| `keys` | `KeyConfig[]` | *（必填）* | `0`–`5` 个密钥，用于无停机轮换：`{ id, tokenHash, expiresAt?, revokedAt? }`。`id` 与 `tokenHash` 在所有调用方文件中必须全局唯一。 |
+| `policy.allowedSources` | `string[]` | `[callerId]` | 允许的 `source` 列表。未配置 `mapping.source` 时，必须包含 `defaults.source ?? callerId`。 |
+| `policy.allowAttachments` | `boolean` | `false` | 仅设为 `true` 时允许标准模式提交附件。 |
 | `policy.maxSeverity` | `string` | `"critical"` | 允许的最高严重级别（`info < warning < error < critical`）。 |
-| `policy.requireSensitive` | `boolean` | `false` | 为 `true` 时，对所有新提交与历史失败事件重试强制升级为 `sensitive: true`（只升不降，不返回 `403`）。 |
-| `policy.conversation` | `object` | `{ enabled: false }` | `{ enabled, allowedProjects?, allowedModels?, allowedModeIds? }`。开启时，省略某项白名单则**仅允许对应的全局默认目标**；显式配置 `allowedProjects` 时，请求必须显式传入列表内的项目别名（禁止省略 `project` 回退默认 `cwd`）。 |
+| `policy.requireSensitive` | `boolean` | `false` | 强制所有上报与失败重试升级为 `sensitive: true`。建议第三方 Webhook 均设为 `true`。 |
+| `policy.conversation` | `object` | `{ enabled: false }` | `{ enabled, allowedProjects?, allowedModels?, allowedModeIds? }`。 |
+| `defaults.source` | `string` | `callerId` | 默认 `source`，必须位于 `policy.allowedSources` 中。 |
+| `defaults.severity` | `string` | `"info"` | 默认严重级别，不得超过 `policy.maxSeverity`。 |
+| `defaults.sensitive` | `boolean` | `false` | 默认敏感标记（非强制策略；强制隐私请使用 `policy.requireSensitive: true`）。 |
+| `defaults.tags` | `string[]` | `[]` | 默认标签，合并在事件标签前（去重后最多 16 个，单个 1–64 字符，无控制字符）。 |
+| `defaults.clickBehavior` | `string` | `"details"` | 默认 `"details"` 或 `"conversation"`（设为 `"conversation"` 需开启 `policy.conversation.enabled`）。 |
+| `defaults.conversation` | `object` | *（无）* | 默认会话目标 `{ project?, provider?, modeId?, thinkingOptionId? }`，在 `clickBehavior === "conversation"` 时合并（启动时校验策略）。 |
+| `defaults.prompt` | `string` | *（无）* | 服务端可信排查指引（1–4,096 字符，需开启 `policy.conversation.enabled`）。上报时做快照；若在首次创建 Agent 前被修改或移除，创建会 fail-closed 拒绝。永不接受请求体传入。 |
+| `mapping` | `object` | *（无）* | 可选声明式 Webhook 字段映射规则（见下文）。 |
 
 #### 生成 Token 与 `tokenHash`
-
-Token 格式为 `pn_<keyId>.<secret>`（`<secret>` 需为 32–128 字符 URL-safe 高熵随机串，推荐 32 字节随机数 base64url 编码）。`tokenHash` 为完整 UTF-8 Token 字符串（不含换行）的 SHA-256 摘要：
 
 ```bash
 TOKEN="pn_backup01.$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 ```
 
-### 完整配置示例
+### 声明式字段映射（`mapping`）
 
+在 `callers/<callerId>.json` 中配置 `mapping` 后，入站 JSON 对象会先经编译后的安全映射器转换为标准事件，再进入同一套校验与授权流水线。未映射的第三方字段会被忽略。
+
+- **路径语法**：点分字段（`[A-Za-z0-9_-]{1,64}`）+ 可选数组下标 `[0..99]`（最多 10 步、最长 256 字符；禁止 `__proto__`、`prototype`、`constructor`）。
+- **支持映射的字段**（仅限事件数据，不映射 `clickBehavior`、`conversation`、`attachments`、`prompt`）：
+  - `title`、`body` *（必填）*：`{ path: string | string[], truncate?: boolean }` 或 `{ template: string, truncate?: boolean }`（单次 `{{path}}` 替换，支持显式 `truncate: true` 安全截断）。
+  - `eventKey` *（可选）*：`{ path }` 或 `{ template }`（不截断；一旦配置，提取失败返回 `400`）。
+  - `source` *（可选）*：`{ path, valueMap?, default? }`。
+  - `occurredAt` *（可选）*：`{ path }`（需为带时区偏移的 ISO 8601 时间字符串）。
+  - `severity` *（可选）*：`{ path, valueMap?, default? }`。
+  - `sensitive` *（可选）*：`{ path, valueMap?, default? }`。
+  - `tags` *（可选）*：`{ path }`（字符串或字符串数组）或 `{ path, format: "key-value", keys: string[] }`（必须显式指定 `keys` 白名单）。
+
+#### 第三方 Webhook 示例
+
+**Alertmanager（`callers/alertmanager.json`）**：
 ```json
 {
-  "schemaVersion": 1,
-  "retentionDays": 30,
-  "callers": {
-    "backup-job": {
-      "enabled": true,
-      "keys": [
-        {
-          "id": "backup01",
-          "tokenHash": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-          "expiresAt": "2027-12-31T23:59:59Z"
-        }
-      ],
-      "policy": {
-        "allowedSources": ["backup-job", "pg-dump"],
-        "allowAttachments": true,
-        "maxSeverity": "critical",
-        "requireSensitive": true,
-        "conversation": {
-          "enabled": true,
-          "allowedProjects": ["backups"],
-          "allowedModels": ["openai/gpt-5"],
-          "allowedModeIds": ["default"]
-        }
-      }
+  "schemaVersion": 2,
+  "keys": [{ "id": "am0001", "tokenHash": "sha256:..." }],
+  "policy": { "requireSensitive": true },
+  "defaults": { "tags": ["alertmanager"] },
+  "mapping": {
+    "title": {
+      "path": ["commonAnnotations.summary", "commonLabels.alertname", "alerts[0].annotations.summary"],
+      "truncate": true
     },
-    "disk-monitor": {
-      "keys": [
-        {
-          "id": "disk01",
-          "tokenHash": "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
-        }
-      ]
-    }
-  },
-  "conversation": {
-    "cwd": "/srv/ops/default-workspace",
-    "provider": "openai/gpt-5",
-    "modeId": "default",
-    "thinkingOptionId": "medium"
-  },
-  "conversationOverrides": {
-    "projects": {
-      "backups": "/srv/ops/backups",
-      "web": "/srv/apps/web"
+    "body": {
+      "path": ["commonAnnotations.description", "alerts[0].annotations.description", "status"],
+      "truncate": true
     },
-    "models": {
-      "anthropic/claude-sonnet": {
-        "modeIds": ["default", "plan"],
-        "thinkingOptionIds": ["low", "high"]
-      }
+    "severity": {
+      "path": "commonLabels.severity",
+      "valueMap": { "critical": "critical", "warning": "warning", "info": "info" },
+      "default": "warning"
+    },
+    "tags": [
+      { "path": "commonLabels", "format": "key-value", "keys": ["job", "severity"] }
+    ]
+  }
+}
+```
+
+**Uptime Kuma（`callers/uptime-kuma.json`）**：
+```json
+{
+  "schemaVersion": 2,
+  "keys": [{ "id": "kuma01", "tokenHash": "sha256:..." }],
+  "policy": { "requireSensitive": true },
+  "defaults": { "tags": ["uptime-kuma"] },
+  "mapping": {
+    "title": { "path": ["monitor.name", "msg"], "truncate": true },
+    "body": { "path": ["msg", "heartbeat.msg"], "truncate": true },
+    "severity": {
+      "path": "heartbeat.status",
+      "valueMap": { "0": "error", "1": "info", "2": "warning", "3": "info" },
+      "default": "warning"
     }
   }
 }
 ```
 
-建议以 `0600` 权限写入临时文件后原子替换 `config.json`，再执行 `paseo plugin reload paseo-notify` 使配置生效。
+修改 `config.json` 或 `callers/*.json` 后，执行 `paseo plugin reload paseo-notify` 生效。
 
-### 对话覆盖与目标快照规则
+## HTTP 接口
 
-当通知指定 `clickBehavior: "conversation"` 时：
+所有接口均通过 HTTP/1.1 暴露在 `http://<listen.host>:<listen.port>`（默认 `http://127.0.0.1:6766`）：
 
-1. 全局配置（`conversation` / `conversationOverrides`）与 `caller.policy.conversation` 必须同时授权解析出的完整目标（`project`、`cwd`、`provider`、`modeId`、`thinkingOptionId`）。
-2. 提交时会将规范化后的目标快照持久化随事件保存。
-3. 首次创建 Agent 前，服务端独立校验用户确认、`clickBehavior === "conversation"`、调用方启用状态、当前策略、全局白名单，以及项目别名是否仍指向同一个规范化目录。
-4. 在 `clickBehavior: "details"` 下传入 `conversation`（包括空对象 `{}`）会被拒绝，返回 `400`（`invalid_conversation_options`）。
-5. **迁移与历史事件兼容**：旧版 `tokens` 配置需手动迁移到 `schemaVersion: 1`（`callers`）。`callerId` 是不可变持久化身份，切勿将已删除的 `callerId` 重新分配给其他服务。升级前遗留且缺少目标快照的历史 `conversation` 事件仍可查看详情，但默认禁止首次创建 Agent；已关联 `conversationId` 的历史事件即使调用方后续被禁用仍允许授权 Paseo 用户继续复用打开。
-
-## HTTP API
-
-所有接口均通过 Unix Socket（`submit.sock`）提供：
-
-- 鉴权：唯一 `Authorization: Bearer pn_<keyId>.<secret>` 请求头（重复头直接返回 `401`）
-- `POST` 请求头：唯一 `Content-Type: application/json`（可选 `charset=utf-8`）且最多一个 `Content-Encoding: identity`（否则返回 `415`）
-- 请求体上限：**12 MiB**（`12 * 1024 * 1024` 字节）；拒绝重复 JSON 键与 `__proto__` 键（`400`）
-- 服务端超时与边界：`headersTimeout: 10s`、`requestTimeout: 30s`、`keepAliveTimeout: 5s`、`maxHeaderSize: 16 KiB`、`maxRequestsPerSocket: 100`
-- 所有响应均附带 `Cache-Control: no-store`
+- **认证**：单个 `Authorization: Bearer pn_<keyId>.<secret>` 请求头（拒绝重复头）。
+- **精确路由**：`POST /v1/notifications` 与 `GET /v1/notifications/<uuid>`。拒绝查询参数、绝对 URL、`Expect: 100-continue`（`417`）、trailer、冲突的 `Content-Length`/`Transfer-Encoding` 以及带 body 的 `GET`。
+- **`POST` 内容类型**：单个 `Content-Type: application/json`（可选 `charset=utf-8`）、至多一个 `Content-Encoding: identity`（否则 `415`），且须提供 `Content-Length` 或 `Transfer-Encoding: chunked`（否则 `411`）。
+- **分级请求体上限**：无附件权限的标准调用方 **256 KiB**、映射调用方 **512 KiB**、允许附件的标准调用方 **12 MiB**。
+- **入口防护**：全局最多 64 连接 / 单 IP 最多 16 连接、单 IP 认证失败限流 20 次/分钟（`429 ingress_rate_limited`）、并发读体全局 8 / 单调用方 2；响应统一带 `X-Content-Type-Options: nosniff`、`Cache-Control: no-store`，早期拒绝统一返回 `Connection: close`。
 
 ### `POST /v1/notifications`
 
-提交新通知，或按 `eventKey` 重放当前调用方的已有事件。
+提交新通知（极简标准 JSON 或第三方映射载荷）或重放已有 `eventKey`。
 
-#### 请求体字段
-
-请求体采用严格校验，未知字段与重复 JSON 键均会被拒绝。
+#### 标准请求体（未配置 `mapping` 的调用方）
 
 | 字段 | 类型 | 必填 | 约束与默认值 |
 | --- | --- | --- | --- |
-| `eventKey` | `string` | 是 | 去首尾空白后 1–128 字符，调用方作用域内的幂等键。 |
-| `source` | `string` | 是 | 去首尾空白后 1–128 字符，不含控制字符；必须在 `caller.policy.allowedSources`（默认 `[callerId]`）中。 |
-| `title` | `string` | 是 | 去首尾空白后 1–160 字符，通知标题。 |
-| `body` | `string` | 是 | 去首尾空白后 1–32,768 字符，完整事件正文。 |
-| `severity` | `string` | 否 | `"info"`（默认）、`"warning"`、`"error"` 或 `"critical"`，受 `caller.policy.maxSeverity` 限制。 |
-| `occurredAt` | `string` | 否 | 带时区偏移的 ISO 8601 / RFC 3339 时间（如 `2026-12-13T01:30:00Z`），支持历史补发；省略时默认取服务端接收时间。 |
-| `sensitive` | `boolean` | 否 | 默认 `false`。若 `caller.policy.requireSensitive` 为 `true` 则自动强制升级为 `true`。 |
-| `clickBehavior` | `string` | 否 | `"details"`（默认）或 `"conversation"`。 |
-| `conversation` | `object` | 否 | 仅当 `clickBehavior` 为 `"conversation"` 时允许传入。可选字段：`project`、`provider`、`modeId`、`thinkingOptionId`。 |
-| `attachments` | `array` | 否 | 需要 `caller.policy.allowAttachments: true`。最多 2 项：`{ name, mime, base64 }`。`name` 为 1–128 字符（不含 `/` `\` 及控制字符）；`mime` 支持 `"image/png"`、`"image/jpeg"`、`"application/pdf"`；解码后不超过 4 MiB 且校验文件魔数。 |
+| `title` | `string` | 是 | 去首尾空白后 1–160 字符。 |
+| `body` | `string` | 是 | 去首尾空白后 1–32,768 字符。 |
+| `eventKey` | `string` | 否 | 1–128 字符，无控制字符。调用方级幂等键；省略时由服务端自动生成一次性 UUID（重试不幂等）。 |
+| `source` | `string` | 否 | 1–128 字符，默认取 `defaults.source ?? callerId`，须位于 `policy.allowedSources`。 |
+| `severity` | `string` | 否 | `info` / `warning` / `error` / `critical`，默认 `defaults.severity ?? "info"`，受 `policy.maxSeverity` 限制。 |
+| `occurredAt` | `string` | 否 | 带时区偏移的 ISO 8601 时间字符串，默认服务端接收时间。 |
+| `sensitive` | `boolean` | 否 | 默认 `defaults.sensitive ?? false`；启用 `policy.requireSensitive: true` 时强制升级为 `true`。 |
+| `tags` | `string[]` | 否 | 合并在 `defaults.tags` 之后去重，总计最多 16 个，单个 1–64 字符。 |
+| `clickBehavior` | `string` | 否 | `details` 或 `conversation`，默认 `defaults.clickBehavior ?? "details"`。 |
+| `conversation` | `object` | 否 | 仅当生效 `clickBehavior` 为 `conversation` 时可用，与 `defaults.conversation` 合并（切换 `provider` 时丢弃默认 provider 的 `modeId`/`thinkingOptionId`）。 |
+| `attachments` | `array` | 否 | 需 `policy.allowAttachments: true`，最多 2 个 `{ name, mime, base64 }`（PNG/JPEG/PDF，解码后 ≤ 4 MiB）。 |
 
-#### 响应示例（`201 Created`）
+### 插件投递配额
 
-```json
-{
-  "id": "b7f8c3a0-4e1d-4d8c-9f2a-1c3e5a7b9d0f",
-  "status": "accepted",
-  "acceptedAt": "2026-12-13T01:30:00.123Z",
-  "openedAt": null,
-  "rateLimit": { "scope": "plugin", "remaining": 2 }
-}
-```
+投递配额（`rateLimit: { scope: "plugin", remaining }`）独立于 HTTP 入口限流。插件全局桶容量 10（每 6 秒补 1），单调用方桶容量 3（每 12 秒补 1）。成功响应和投递 `429`/`503` 会返回剩余配额，预认证 `ingress_rate_limited` 不返回配额。
 
-#### 投递、幂等与重试语义
+### `GET /v1/notifications/<uuid>`
 
-- 参数校验与调用方策略授权在去重和落库**之前**执行；越权（`403`）或非法（`400`）请求不落库也不推送。
-- 新事件会使用事件 `id` 作为推送去重键，通过 Paseo 通知 API 执行**一次同步投递**。
-- 限流返回 `429`，投递传输异常返回 `503 delivery_failed`。插件不排队、不自动重试。调用方决定是否沿用原 `eventKey` 重新提交。
-- 对仍处于 `failed` 状态的 `eventKey` 重放提交，会先用调用方当前策略**重新授权原始已保存的事件**（若已开启 `requireSensitive` 则持久化升级为敏感），通过后再使用原始推送键投递；同一 `eventKey` 的并发提交共享一次投递尝试。
-- 对已处于 `accepted` 或 `opened` 状态的 `eventKey` 重放提交，直接返回 `201` 与当前状态，不会重复推送。
+查询当前调用方拥有的通知状态，返回 `200 OK` 与 `{ id, status, acceptedAt, openedAt, rateLimit }`。非本人事件或非 UUID 路径返回 `404`。
 
-### 插件通知额度
-
-POST 和 GET 成功响应、插件返回的 429 及投递失败响应包含 `rateLimit`。`scope` 固定为 `plugin`。**`remaining` 仅表示当前调用方在插件内可用的整条通知数量，不代表 Paseo 剩余额度。** 它取调用方和插件全局可用条数的较小值。Paseo 独立限流，因此即使该值大于零，也可能返回 `paseo_rate_limited`。
-
-插件启动或重载时两个令牌桶均为满额。全局容量 10，每 6 秒恢复 1 条。每个 `callerId` 容量 3，每 12 秒恢复 1 条，同一调用方的所有密钥共享额度。每次实际调用 Paseo 前各扣 1 条，包括失败、Paseo 限流或去重的尝试。查询、复用已接受或已打开的事件、合并到同一进行中投递的请求均不额外扣减。插件本地拒绝的新事件不写入数据库或附件目录。
-
-以下示例中，Paseo 拒绝了本次投递，调用方仍有 2 条插件额度。插件保留该事件的 `failed` 记录。响应不包含 `retryAfter` 字段或 `Retry-After` 响应头。
-
-```json
-{
-  "error": "Request could not be completed",
-  "code": "paseo_rate_limited",
-  "rateLimit": {
-    "scope": "plugin",
-    "remaining": 2
-  }
-}
-```
-
-### `GET /v1/notifications/:id`
-
-查询当前调用方提交的通知状态，返回 `200 OK` 与 `{ id, status, acceptedAt, openedAt, rateLimit }`。查询其他调用方的通知 ID 返回 `404`。
-
-### 错误响应
-
-为避免泄露文件系统路径、凭据或事件内容，错误响应统一返回通用提示及可选错误码 `code`：
-
-```json
-{
-  "error": "Request could not be completed",
-  "code": "forbidden_source"
-}
-```
+### 错误码
 
 | HTTP 状态码 | `code` | 含义 |
 | --- | --- | --- |
-| `400` | `invalid_notification` | 字段校验失败（JSON 格式错误或包含重复键时不返回 `code`）。 |
-| `400` | `invalid_conversation_options` | 全局选项无效、`cwd` 目录不存在，或在 `clickBehavior: "details"` 下传入了 `conversation`。 |
-| `400` | `invalid_attachment` | 不支持的 MIME 类型、解码后超过 4 MiB，或文件魔数与 `mime` 不匹配。 |
-| `401` | *（无）* | 缺少、重复、无效、过期或已吊销凭据，或调用方已禁用（附 `WWW-Authenticate: Bearer`）。 |
-| `403` | `forbidden_source` / `forbidden_severity` / `forbidden_attachment` / `forbidden_conversation` | 已认证调用方超出其 `policy` 授权范围。 |
-| `404` | *（无）* | 路径不存在，或该通知 ID 不属于当前调用方。 |
-| `405` | *（无）* | 已知路由使用了不支持的 HTTP 方法（附 `Allow` 响应头）。 |
-| `413` | *（无）* | 请求体超过 12 MiB。 |
-| `415` | *（无）* | `POST` 缺少、重复或使用了不支持的 `Content-Type` / `Content-Encoding`。 |
-| `429` | `caller_rate_limited` / `global_rate_limited` / `paseo_rate_limited` | 调用方、插件全局或 Paseo 通知限流。 |
-| `503` | `delivery_failed` | Paseo daemon 未能接受本次推送，可使用相同 `eventKey` 重试。 |
+| `400` | `invalid_notification` | 标准事件校验失败（JSON 语法错误、重复键或非法查询参数时省略 `code`）。 |
+| `400` | `invalid_mapping_input` | 第三方 Webhook 载荷无法满足调用方 `mapping` 规则。 |
+| `400` | `invalid_conversation_options` | 未授权的全局会话选项、目录不存在，或在 `details` 模式下传入 `conversation`。 |
+| `400` | `invalid_attachment` | 不支持的 MIME、解码超过 4 MiB 或文件魔数不匹配。 |
+| `401` | *（省略）* | 凭据缺失、重复、无效、过期、已吊销或调用方已禁用（含 `WWW-Authenticate: Bearer`）。 |
+| `403` | `forbidden_source` / `forbidden_severity` / `forbidden_attachment` / `forbidden_conversation` | 已认证调用方超出其 `policy` 权限。 |
+| `404` | *（省略）* | 未知路由或通知 ID 不存在/不属于当前调用方。 |
+| `405` | *（省略）* | 不支持的 HTTP 方法（含 `Allow` 头）。 |
+| `411` | `length_required` | `POST` 同时缺少 `Content-Length` 与 `Transfer-Encoding: chunked`。 |
+| `413` | `payload_too_large` | 请求体超过调用方分级上限（256 KiB / 512 KiB / 12 MiB）。 |
+| `415` | `unsupported_media_type` | `POST` 缺少、重复或不支持的 `Content-Type` / `Content-Encoding`。 |
+| `417` | *（省略）* | 不支持 `Expect` 头（如 `100-continue`）。 |
+| `429` | `ingress_rate_limited` | 触发预认证 IP 失败限流或并发读体上限。 |
+| `429` | `caller_rate_limited` / `global_rate_limited` / `paseo_rate_limited` | 触发调用方、插件全局或 Paseo 投递限流。 |
+| `503` | `storage_capacity_reached` | 未接受（`failed`）积压达到上限（单调用方 200 / 全局 1,000），已有失败事件仍可显式重试。 |
+| `503` | `delivery_failed` | Paseo daemon 未接受发送，可沿用原 `eventKey` 重试。 |
 
-## 通过 SSH 远程上报
+## 远程与跨机接入
 
-建议将凭据写入远端 `0600` 权限的 `curl` 配置文件（内容为 `header = "Authorization: Bearer pn_..."`），通过 `-K` 读取，避免在 SSH 命令字符串或进程参数中拼接 Token：
+- **通过 SSH（默认本机回环）**：
 
-```bash
-ssh dev-service 'curl -sS --unix-socket ~/.paseo/paseo-notify/submit.sock \
-  -K ~/.paseo/paseo-notify/mac-backup.curl \
-  -X POST http://localhost/v1/notifications \
-  -H "Content-Type: application/json" \
-  -d @-' <<'EOF'
-{
-  "eventKey": "mac-sync-2026-12-13",
-  "source": "mac-backup",
-  "title": "本地归档完成",
-  "body": "18 秒内上传 420 MB。"
-}
-EOF
-```
+  ```bash
+  ssh dev-service 'curl -sS -K ~/.paseo/paseo-notify/mac-backup.curl \
+    -X POST http://127.0.0.1:6766/v1/notifications \
+    -H "Content-Type: application/json" \
+    -d @-' <<'EOF'
+  {
+    "eventKey": "mac-sync-2026-12-15",
+    "title": "Local archive finished",
+    "body": "Uploaded 420 MB in 18s."
+  }
+  EOF
+  ```
+
+- **Docker / Tailscale / 内网跨机**：将 `listen.host` 配置为具体私网接口 IP（如 Tailscale `100.x.y.z` 或 Docker 网桥 IP），并建议为第三方 Webhook 启用 `policy.requireSensitive: true`。普通未加密局域网上的明文 HTTP 可能暴露 Bearer Token 与正文，优先使用 Tailscale、WireGuard、SSH 转发或本机 TLS 反向代理。

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { MAX_TAGS } from './config.ts';
 import type { ResolvedConversationTarget } from './conversations.ts';
 import type { ConversationOverrides } from './event-input.ts';
 
@@ -22,11 +23,13 @@ const eventTable = (name: string, ifNotExists = false) => `
     opened_at TEXT,
     conversation_id TEXT,
     sensitive INTEGER NOT NULL DEFAULT 0,
+    tags TEXT NOT NULL DEFAULT '[]',
     click_behavior TEXT NOT NULL DEFAULT 'details'
       CHECK (click_behavior IN ('details', 'conversation')),
     attachments TEXT NOT NULL DEFAULT '[]',
     conversation_options TEXT NOT NULL DEFAULT '{}',
     resolved_conversation_target TEXT,
+    conversation_prompt TEXT,
     UNIQUE (owner_id, idempotency_key)
   )
 `;
@@ -34,7 +37,8 @@ const eventTable = (name: string, ifNotExists = false) => `
 const eventColumns = `
   id, owner_id, idempotency_key, source, title, body, severity, occurred_at,
   status, created_at, accepted_at, opened_at, conversation_id, sensitive,
-  click_behavior, attachments, conversation_options, resolved_conversation_target
+  tags, click_behavior, attachments, conversation_options, resolved_conversation_target,
+  conversation_prompt
 `;
 
 export interface AttachmentMetadata {
@@ -53,10 +57,12 @@ export interface NewEvent {
   severity: string;
   occurredAt: string;
   sensitive?: boolean;
+  tags?: string[];
   clickBehavior?: ClickBehavior;
   attachments?: AttachmentMetadata[];
   conversationOptions?: ConversationOverrides;
   resolvedConversationTarget?: ResolvedConversationTarget | null;
+  conversationPrompt?: string | null;
 }
 
 export interface StoredEvent {
@@ -74,10 +80,30 @@ export interface StoredEvent {
   openedAt: string | null;
   conversationId: string | null;
   sensitive: boolean;
+  tags: string[];
   clickBehavior: ClickBehavior;
   attachments: AttachmentMetadata[];
   conversationOptions: ConversationOverrides;
   resolvedConversationTarget: ResolvedConversationTarget | null;
+  conversationPrompt: string | null;
+}
+
+function parseStoredTags(raw: unknown): string[] {
+  if (typeof raw !== 'string') return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const tags: string[] = [];
+    for (const item of parsed) {
+      if (typeof item === 'string' && item.length > 0) {
+        tags.push(item);
+        if (tags.length >= MAX_TAGS) break;
+      }
+    }
+    return tags;
+  } catch {
+    return [];
+  }
 }
 
 /** Durable, caller-scoped storage for submitted events and their lifecycle. */
@@ -112,9 +138,9 @@ export class EventStore {
     const result = this.database.prepare(`
       INSERT INTO events (
         id, owner_id, idempotency_key, source, title, body, severity,
-        occurred_at, status, created_at, sensitive, click_behavior, attachments,
-        conversation_options, resolved_conversation_target
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, ?)
+        occurred_at, status, created_at, sensitive, tags, click_behavior, attachments,
+        conversation_options, resolved_conversation_target, conversation_prompt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (owner_id, idempotency_key) DO NOTHING
     `).run(
       id,
@@ -127,10 +153,12 @@ export class EventStore {
       input.occurredAt,
       now,
       input.sensitive ? 1 : 0,
+      JSON.stringify(input.tags ?? []),
       input.clickBehavior ?? 'details',
       JSON.stringify(input.attachments ?? []),
       JSON.stringify(input.conversationOptions ?? {}),
       input.resolvedConversationTarget ? JSON.stringify(input.resolvedConversationTarget) : null,
+      input.conversationPrompt ?? null,
     );
 
     const row = this.database.prepare(
@@ -160,6 +188,21 @@ export class EventStore {
   getById(eventId: string): StoredEvent | undefined {
     const row = this.database.prepare('SELECT * FROM events WHERE id = ?').get(eventId);
     return row ? this.toEvent(row) : undefined;
+  }
+
+  /** Count retained unaccepted (`failed`) events for storage admission control. */
+  countFailedEvents(ownerId: string): { caller: number; global: number } {
+    const row = this.database.prepare(`
+      SELECT
+        COUNT(*) AS global_count,
+        COALESCE(SUM(CASE WHEN owner_id = ? THEN 1 ELSE 0 END), 0) AS caller_count
+      FROM events
+      WHERE status = 'failed'
+    `).get(ownerId) as { global_count: number; caller_count: number } | undefined;
+    return {
+      caller: Number(row?.caller_count ?? 0),
+      global: Number(row?.global_count ?? 0),
+    };
   }
 
   /** Delete daemon-accepted events accepted strictly before the valid cutoff. */
@@ -254,12 +297,14 @@ export class EventStore {
       openedAt: row.opened_at as string | null,
       conversationId: row.conversation_id as string | null,
       sensitive: row.sensitive === 1,
+      tags: parseStoredTags(row.tags),
       clickBehavior: row.click_behavior as ClickBehavior,
       attachments: JSON.parse(row.attachments as string) as AttachmentMetadata[],
       conversationOptions: JSON.parse(row.conversation_options as string) as ConversationOverrides,
       resolvedConversationTarget: row.resolved_conversation_target
         ? (JSON.parse(row.resolved_conversation_target as string) as ResolvedConversationTarget)
         : null,
+      conversationPrompt: typeof row.conversation_prompt === 'string' ? row.conversation_prompt : null,
     };
   }
 
@@ -274,10 +319,12 @@ export class EventStore {
     this.database.exec('BEGIN IMMEDIATE');
     try {
       this.ensureColumn('sensitive', 'INTEGER NOT NULL DEFAULT 0');
+      this.ensureColumn('tags', "TEXT NOT NULL DEFAULT '[]'");
       this.ensureColumn('click_behavior', "TEXT NOT NULL DEFAULT 'details'");
       this.ensureColumn('attachments', "TEXT NOT NULL DEFAULT '[]'");
       this.ensureColumn('conversation_options', "TEXT NOT NULL DEFAULT '{}'");
       this.ensureColumn('resolved_conversation_target', 'TEXT');
+      this.ensureColumn('conversation_prompt', 'TEXT');
 
       const row = this.database.prepare(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'",
@@ -298,7 +345,8 @@ export class EventStore {
             ELSE 'failed'
           END,
           created_at, accepted_at, opened_at, conversation_id, sensitive,
-          click_behavior, attachments, conversation_options, resolved_conversation_target
+          tags, click_behavior, attachments, conversation_options, resolved_conversation_target,
+          conversation_prompt
         FROM events;
         DROP TABLE events;
         ALTER TABLE events_migrated RENAME TO events;

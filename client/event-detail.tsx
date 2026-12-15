@@ -205,6 +205,25 @@ export function EventDetailScreen({ theme, layout, params, navigation }: PluginS
           <Text style={{ ...styles.text, fontSize: 24, fontWeight: "700", marginBottom: 8 }}>{visibleDetail.title}</Text>
           <Text style={styles.muted}>{visibleDetail.source} · {visibleDetail.severity.toUpperCase()}</Text>
           <Text style={{ ...styles.muted, marginTop: 4 }}>{new Date(visibleDetail.occurredAt).toLocaleString()}</Text>
+          {visibleDetail.tags.length > 0 ? (
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+              {visibleDetail.tags.map((tag, index) => (
+                <View
+                  key={`${visibleDetail.id}-tag-${index}`}
+                  style={{
+                    paddingHorizontal: 8,
+                    paddingVertical: 3,
+                    borderRadius: 999,
+                    backgroundColor: theme.colors.surface1,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                  }}
+                >
+                  <Text style={{ ...styles.muted, fontSize: 12 }}>{tag}</Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
           <Text selectable style={{ ...styles.text, fontSize: 16, lineHeight: 24, marginTop: 20 }}>{visibleDetail.body}</Text>
           {visibleDetail.attachments.map((attachment, index) => (
             <AttachmentPreview

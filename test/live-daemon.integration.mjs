@@ -11,7 +11,9 @@ import { createHostClient } from "@getpaseo/client/node";
 test("the isolated Paseo daemon accepts text, returns attachments, and restores state after restart", { timeout: 90_000 }, async () => {
   const home = resolve(process.env.PASEO_NOTIFY_TEST_HOME ?? ".local/paseo-test");
   const directory = join(home, "paseo-notify");
-  const { socketPath = join(directory, "submit.sock") } = JSON.parse(readFileSync(join(directory, "config.json"), "utf8"));
+  const { listen = {} } = JSON.parse(readFileSync(join(directory, "config.json"), "utf8"));
+  const host = listen.host ?? "127.0.0.1";
+  const port = listen.port ?? 6766;
   const token = process.env.PASEO_NOTIFY_FIXTURE_TOKEN;
   assert.ok(typeof token === "string" && token.length > 0, "Pass PASEO_NOTIFY_FIXTURE_TOKEN for the isolated daemon");
   const path = "/v1/notifications";
@@ -26,7 +28,7 @@ test("the isolated Paseo daemon accepts text, returns attachments, and restores 
     return new Promise((resolveReply, reject) => {
       const payload = data === undefined ? undefined : JSON.stringify(data);
       const req = request({
-        socketPath, path: url, method, headers: {
+        host, port, path: url, method, headers: {
           ...(authorized ? { authorization: `Bearer ${token}` } : {}),
           ...(payload ? { "content-type": "application/json", "content-length": Buffer.byteLength(payload) } : {}),
         },
@@ -70,6 +72,7 @@ test("the isolated Paseo daemon accepts text, returns attachments, and restores 
     const detail = await client.invokePluginRpc("paseo-notify", "event.detail", id);
     assert.equal(detail.body, sample.body);
     assert.equal(detail.clickBehavior, "details");
+    assert.deepEqual(detail.tags, ["ci"]);
     await assert.rejects(client.invokePluginRpc("paseo-notify", "event.start-conversation", { ...id, confirmed: false }));
     assert.deepEqual(await client.invokePluginRpc("paseo-notify", "event.opened", id), { opened: true });
     const status = await call("GET", `${path}/${eventId}`);

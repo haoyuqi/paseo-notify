@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -15,12 +16,25 @@ import { eventDetailRpc, startConversationRpc } from "../shared/rpc.ts";
 type Contract = { name: string; input: { parse(value: unknown): unknown }; output: { parse(value: unknown): unknown } };
 type Handler = (input: unknown, context: unknown) => Promise<unknown>;
 
-test("the plugin entrypoint enforces independent conversation authorization, snapshot immutability, and reuse", async (t) => {
+async function allocatePort(): Promise<number> {
+  const srv = createServer();
+  await new Promise<void>((resolve, reject) => {
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => resolve());
+  });
+  const addr = srv.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  await new Promise<void>((resolve) => srv.close(() => resolve()));
+  return port;
+}
+
+test("the plugin entrypoint enforces independent conversation authorization, snapshot immutability, prompt revocation, and reuse", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "notify-conversation-"));
   const directory = join(home, "paseo-notify");
-  const socketPath = join(directory, "submit.sock");
+  const callersDir = join(directory, "callers");
   const project = join(home, "reports");
   const alternateProject = join(home, "reports-other");
+  const port = await allocatePort();
   const token = "pn_fix001.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
   const tokenHash = hashToken(token);
   const agentId = "fixture-existing-agent";
@@ -43,45 +57,50 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   });
 
   await mkdir(directory, { mode: 0o700 });
+  await mkdir(callersDir, { mode: 0o700 });
   await mkdir(project, { mode: 0o700 });
   await mkdir(alternateProject, { mode: 0o700 });
   const canonicalProject = await realpath(project);
 
-  const baseConfig = {
-    schemaVersion: 1,
-    callers: {
-      fixture: {
-        keys: [{ id: "fix001", tokenHash }],
-        policy: { conversation: { enabled: true } },
-      },
-    },
+  const baseGlobal = {
+    schemaVersion: 2,
+    listen: { host: "127.0.0.1", port },
     conversation: { cwd: directory, provider: "fixture/default" },
   };
-  const fullConfig = {
-    schemaVersion: 1,
-    callers: {
-      fixture: {
-        enabled: true,
-        keys: [{ id: "fix001", tokenHash }],
-        policy: {
-          conversation: {
-            enabled: true,
-            allowedProjects: ["reports"],
-            allowedModels: ["fixture/model"],
-            allowedModeIds: ["review"],
-          },
-        },
-      },
-    },
-    conversation: { cwd: directory, provider: "fixture/default" },
+  const fullGlobal = {
+    ...baseGlobal,
     conversationOverrides: {
       projects: { reports: project },
       models: { "fixture/model": { modeIds: ["review"], thinkingOptionIds: ["low"] } },
     },
   };
-  const writeConfig = (config: Record<string, unknown>) =>
-    writeFile(join(directory, "config.json"), JSON.stringify(config), { mode: 0o600 });
-  await writeConfig(fullConfig);
+  const baseCaller = {
+    schemaVersion: 2,
+    keys: [{ id: "fix001", tokenHash }],
+    policy: { conversation: { enabled: true } },
+  };
+  const fullCaller = {
+    schemaVersion: 2,
+    enabled: true,
+    keys: [{ id: "fix001", tokenHash }],
+    policy: {
+      conversation: {
+        enabled: true,
+        allowedProjects: ["reports"],
+        allowedModels: ["fixture/model"],
+        allowedModeIds: ["review"],
+      },
+    },
+    defaults: {
+      prompt: "Inspect recent report logs first.",
+    },
+  };
+
+  const writeConfig = async (globalCfg: Record<string, unknown>, callerCfg: Record<string, unknown>) => {
+    await writeFile(join(directory, "config.json"), JSON.stringify(globalCfg), { mode: 0o600 });
+    await writeFile(join(callersDir, "fixture.json"), JSON.stringify(callerCfg), { mode: 0o600 });
+  };
+  await writeConfig(fullGlobal, fullCaller);
   process.env.PASEO_HOME = home;
 
   function boot() {
@@ -102,8 +121,10 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
               assert.equal(options.cwd, canonicalProject);
               assert.deepEqual(options.config, { provider: "fixture/model", modeId: "review", thinkingOptionId: "low" });
               assert.match(options.idempotencyKey, /^paseo-notify:/);
-              assert.match(options.prompt, /Source: fixture\nOccurred at: 2026-01-01T00:00:00Z/);
-              assert.ok(options.prompt.endsWith("Synthetic conversation context"));
+              assert.match(options.prompt, /Operator instructions:\nInspect recent report logs first\./);
+              assert.match(options.prompt, /"source": "fixture"/);
+              assert.match(options.prompt, /"occurredAt": "2026-01-01T00:00:00Z"/);
+              assert.match(options.prompt, /"body": "Synthetic conversation context"/);
               if (providerError) throw new Error("Synthetic provider failure");
               return { id: agentId };
             },
@@ -115,16 +136,12 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   }
 
   let invoke = boot();
-  for (let attempt = 0; attempt < 50; attempt++) {
-    if (await stat(socketPath).then((file) => file.isSocket(), () => false)) break;
-    await delay(20);
-  }
 
   function submitEvent(payload: Record<string, unknown>): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       const body = JSON.stringify(payload);
       const req = request({
-        socketPath, path: "/v1/notifications", method: "POST",
+        host: "127.0.0.1", port, path: "/v1/notifications", method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "content-length": Buffer.byteLength(body) },
       }, (response) => {
         let data = "";
@@ -140,10 +157,22 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
     });
   }
 
-  const eventId = await submitEvent({
-    eventKey: "conversation-fixture", source: "fixture", title: "Test", body: "Synthetic conversation context",
-    clickBehavior: "conversation", conversation: { project: "reports", provider: "fixture/model", modeId: "review", thinkingOptionId: "low" }, occurredAt: "2026-01-01T00:00:00Z",
-  });
+  // Wait briefly for HTTP listener to bind
+  let eventId = "";
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      eventId = await submitEvent({
+        eventKey: "conversation-fixture", source: "fixture", title: "Test", body: "Synthetic conversation context",
+        tags: ["ops"],
+        clickBehavior: "conversation", conversation: { project: "reports", provider: "fixture/model", modeId: "review", thinkingOptionId: "low" }, occurredAt: "2026-01-01T00:00:00Z",
+      });
+      break;
+    } catch {
+      await delay(20);
+    }
+  }
+  assert.ok(eventId);
+
   const detailsEventId = await submitEvent({
     eventKey: "details-fixture", source: "fixture", title: "Details only", body: "No agent",
     clickBehavior: "details", occurredAt: "2026-01-01T00:00:00Z",
@@ -167,9 +196,9 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   }
 
   const detail = async (id = eventId) => eventDetailRpc.output.parse(await invoke(eventDetailRpc, { eventId: id }));
+  assert.deepEqual((await detail()).tags, ["ops"]);
   assert.deepEqual(getNotificationTapAction(await detail()), { kind: "confirm-conversation" });
   await assert.rejects(invoke(startConversationRpc, { eventId, confirmed: false }));
-  // details event and legacy snapshot-less event MUST be rejected by server-side authorization
   await assert.rejects(invoke(startConversationRpc, { eventId: detailsEventId, confirmed: true }), /unavailable/);
   await assert.rejects(invoke(startConversationRpc, { eventId: legacyEventId, confirmed: true }), /unavailable/);
   assert.equal((await detail(legacyEventId)).body, "Legacy body");
@@ -186,31 +215,33 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   // Redirecting project alias to another directory MUST NOT silently launch in the new directory
   await stop();
   await writeConfig({
-    ...fullConfig,
+    ...fullGlobal,
     conversationOverrides: {
-      ...fullConfig.conversationOverrides,
+      ...fullGlobal.conversationOverrides,
       projects: { reports: alternateProject },
     },
-  });
+  }, fullCaller);
+  invoke = boot();
+  await assert.rejects(invoke(startConversationRpc, confirmed), /Conversation workspace or model is unavailable/);
+  assert.equal(attempts, 0);
+
+  // Changing operator prompt revokes first-time start of stale snapshot
+  await stop();
+  await writeConfig(fullGlobal, { ...fullCaller, defaults: { prompt: "Different prompt" } });
   invoke = boot();
   await assert.rejects(invoke(startConversationRpc, confirmed), /Conversation workspace or model is unavailable/);
   assert.equal(attempts, 0);
 
   // Disabling caller blocks first-time Agent creation
   await stop();
-  await writeConfig({
-    ...fullConfig,
-    callers: {
-      fixture: { ...fullConfig.callers.fixture, enabled: false },
-    },
-  });
+  await writeConfig(fullGlobal, { ...fullCaller, enabled: false });
   invoke = boot();
   await assert.rejects(invoke(startConversationRpc, confirmed), /Conversation workspace or model is unavailable/);
   assert.equal(attempts, 0);
 
   // Removing model/project override blocks start
   await stop();
-  await writeConfig(baseConfig);
+  await writeConfig(baseGlobal, baseCaller);
   invoke = boot();
   await assert.rejects(invoke(startConversationRpc, confirmed), /Conversation workspace or model is unavailable/);
   assert.equal(attempts, 0);
@@ -218,7 +249,7 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
 
   // Restore fullConfig -> provider failure does not save conversationId
   await stop();
-  await writeConfig(fullConfig);
+  await writeConfig(fullGlobal, fullCaller);
   invoke = boot();
   await assert.rejects(invoke(startConversationRpc, confirmed), /Could not start the conversation/);
   assert.equal((await detail()).conversationId, null);
@@ -234,12 +265,7 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
 
   // Even after disabling caller, existing conversation MUST remain reusable by authorized Paseo users
   await stop();
-  await writeConfig({
-    ...fullConfig,
-    callers: {
-      fixture: { ...fullConfig.callers.fixture, enabled: false },
-    },
-  });
+  await writeConfig(fullGlobal, { ...fullCaller, enabled: false });
   invoke = boot();
   assert.deepEqual(getNotificationTapAction(await detail()), { kind: "open-agent", agentId });
   assert.deepEqual(await invoke(startConversationRpc, confirmed), { eventId, conversationId: agentId, reused: true });
