@@ -20,6 +20,7 @@ import {
 import { sendNotification } from "./delivery.ts";
 import { decodeAttachment, eventInputSchema } from "./event-input.ts";
 import { EventStore, type StoredEvent } from "./event-store.ts";
+import { createRateLimiter } from "./rate-limiter.ts";
 import { sweepRetention } from "./retention.ts";
 import { HttpError, startSubmissionServer, type NotificationStatus } from "./submit-server.ts";
 
@@ -40,6 +41,7 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
   const store = new EventStore(join(directory, "events.sqlite"));
   const conversations = createConversations();
   const authenticator = createAuthenticator(config);
+  const limits = createRateLimiter();
   const deliveryAttempts = new Map<string, Promise<StoredEvent>>();
 
   function isAccepted(event: StoredEvent): boolean {
@@ -51,8 +53,13 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
     const current = deliveryAttempts.get(event.id);
     if (current) return current;
 
+    limits.take(event.ownerId);
     const attempt = Promise.resolve().then(async () => {
-      if (!await sendNotification(notifications, event)) {
+      const result = await sendNotification(notifications, event);
+      if (result === "rate_limited") {
+        throw new HttpError(429, "Paseo limit reached", "paseo_rate_limited");
+      }
+      if (result === "failed") {
         throw new HttpError(503, "Notification delivery failed", "delivery_failed");
       }
       const accepted = store.markAccepted(event.ownerId, event.id);
@@ -94,6 +101,7 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
     if (Object.keys(config.callers).length > 0) {
       socket = await startSubmissionServer({
         socketPath: config.socketPath ?? join(directory, "submit.sock"),
+        remaining: limits.remaining,
         authenticate: (headers) => authenticator.authenticate(headers),
         async submit(caller, input) {
           // 4. Basic schema validation
@@ -140,6 +148,8 @@ export async function startRuntime(directory: string, config: NotifyConfig, noti
             return handleExistingEvent(caller, previous);
           }
 
+          // No await between this preflight and deliverOnce, which charges once per attempt.
+          limits.check(caller.id);
           const attachments = decoded.map(({ file, bytes }) => {
             if (!bytes) throw new Error("Missing attachment data");
             const sha256 = createHash("sha256").update(bytes).digest("hex");

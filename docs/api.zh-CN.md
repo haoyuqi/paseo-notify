@@ -151,7 +151,8 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
   "id": "b7f8c3a0-4e1d-4d8c-9f2a-1c3e5a7b9d0f",
   "status": "accepted",
   "acceptedAt": "2026-12-13T01:30:00.123Z",
-  "openedAt": null
+  "openedAt": null,
+  "rateLimit": { "scope": "plugin", "remaining": 2 }
 }
 ```
 
@@ -159,13 +160,32 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 
 - 参数校验与调用方策略授权在去重和落库**之前**执行；越权（`403`）或非法（`400`）请求不落库也不推送。
 - 新事件会使用事件 `id` 作为推送去重键，通过 Paseo 通知 API 执行**一次同步投递**。
-- 若遇到限流或传输失败，接口返回 `503` 及 `code: "delivery_failed"`（传输层也可能在进入应用前返回不带 `delivery_failed` 的 `503`；调用方遇到不确定结果时应使用相同 `eventKey` 重试）。
+- 限流返回 `429`，投递传输异常返回 `503 delivery_failed`。插件不排队、不自动重试。调用方决定是否沿用原 `eventKey` 重新提交。
 - 对仍处于 `failed` 状态的 `eventKey` 重放提交，会先用调用方当前策略**重新授权原始已保存的事件**（若已开启 `requireSensitive` 则持久化升级为敏感），通过后再使用原始推送键投递；同一 `eventKey` 的并发提交共享一次投递尝试。
 - 对已处于 `accepted` 或 `opened` 状态的 `eventKey` 重放提交，直接返回 `201` 与当前状态，不会重复推送。
 
+### 插件通知额度
+
+POST 和 GET 成功响应、插件返回的 429 及投递失败响应包含 `rateLimit`。`scope` 固定为 `plugin`。**`remaining` 仅表示当前调用方在插件内可用的整条通知数量，不代表 Paseo 剩余额度。** 它取调用方和插件全局可用条数的较小值。Paseo 独立限流，因此即使该值大于零，也可能返回 `paseo_rate_limited`。
+
+插件启动或重载时两个令牌桶均为满额。全局容量 10，每 6 秒恢复 1 条。每个 `callerId` 容量 3，每 12 秒恢复 1 条，同一调用方的所有密钥共享额度。每次实际调用 Paseo 前各扣 1 条，包括失败、Paseo 限流或去重的尝试。查询、复用已接受或已打开的事件、合并到同一进行中投递的请求均不额外扣减。插件本地拒绝的新事件不写入数据库或附件目录。
+
+以下示例中，Paseo 拒绝了本次投递，调用方仍有 2 条插件额度。插件保留该事件的 `failed` 记录。响应不包含 `retryAfter` 字段或 `Retry-After` 响应头。
+
+```json
+{
+  "error": "Request could not be completed",
+  "code": "paseo_rate_limited",
+  "rateLimit": {
+    "scope": "plugin",
+    "remaining": 2
+  }
+}
+```
+
 ### `GET /v1/notifications/:id`
 
-查询当前调用方提交的通知状态，返回 `200 OK` 与 `{ id, status, acceptedAt, openedAt }`。查询其他调用方的通知 ID 返回 `404`。
+查询当前调用方提交的通知状态，返回 `200 OK` 与 `{ id, status, acceptedAt, openedAt, rateLimit }`。查询其他调用方的通知 ID 返回 `404`。
 
 ### 错误响应
 
@@ -189,6 +209,7 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 | `405` | *（无）* | 已知路由使用了不支持的 HTTP 方法（附 `Allow` 响应头）。 |
 | `413` | *（无）* | 请求体超过 12 MiB。 |
 | `415` | *（无）* | `POST` 缺少、重复或使用了不支持的 `Content-Type` / `Content-Encoding`。 |
+| `429` | `caller_rate_limited` / `global_rate_limited` / `paseo_rate_limited` | 调用方、插件全局或 Paseo 通知限流。 |
 | `503` | `delivery_failed` | Paseo daemon 未能接受本次推送，可使用相同 `eventKey` 重试。 |
 
 ## 通过 SSH 远程上报

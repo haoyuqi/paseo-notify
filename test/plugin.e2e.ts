@@ -125,6 +125,7 @@ test("submission enforces caller auth, policy, retry re-authorization, and survi
     ]);
     assert.deepEqual(concurrentReplay, first);
     assert.equal(first.status, 201);
+    assert.deepEqual(first.body.rateLimit, { scope: "plugin", remaining: 2 });
     assert.equal((await call("POST", path, ownerToken, { ...event, clickBehavior: "conversation" })).status, 403);
     assert.equal(first.body.status, "accepted");
     const id = String(first.body.id);
@@ -151,13 +152,26 @@ test("submission enforces caller auth, policy, retry re-authorization, and survi
       ...event, eventKey: "attachment", sensitive: false, clickBehavior: "details",
       attachments: [{ name: "test.pdf", mime: "application/pdf", base64: Buffer.from("%PDF-1.0").toString("base64") }],
     });
-    assert.equal(failed.status, 503);
-    assert.equal(failed.body.code, "delivery_failed");
+    assert.equal(failed.status, 429);
+    assert.equal(failed.body.code, "paseo_rate_limited");
+    assert.deepEqual(failed.body.rateLimit, { scope: "plugin", remaining: 0 });
+    const blocked = await call("POST", path, ownerTokenRotated, { ...event, eventKey: "blocked" });
+    assert.equal(blocked.status, 429);
+    assert.deepEqual(blocked.body, {
+      error: "Request could not be completed", code: "caller_rate_limited",
+      rateLimit: { scope: "plugin", remaining: 0 },
+    });
+    assert.equal((await call("POST", path, ownerToken, event)).status, 201);
+    assert.deepEqual((await call("GET", path + "/" + id, ownerToken)).body.rateLimit,
+      { scope: "plugin", remaining: 0 });
+    assert.deepEqual((await call("POST", path, otherToken, event)).body.rateLimit,
+      { scope: "plugin", remaining: 2 });
     assert.equal(sent.length, 3);
 
     const database = new DatabaseSync(join(directory, "events.sqlite"));
     let failedId: string;
     try {
+      assert.equal(database.prepare("SELECT id FROM events WHERE idempotency_key = 'blocked'").get(), undefined);
       const row = database.prepare(`
         SELECT id, status FROM events WHERE owner_id = 'example' AND idempotency_key = 'attachment'
       `).get();
@@ -209,7 +223,7 @@ test("submission enforces caller auth, policy, retry re-authorization, and survi
     const failedUpgradedRetry = await call("POST", path, ownerToken, {
       ...event, eventKey: "attachment", sensitive: false, title: "Changed retry title", body: "Changed retry body",
     });
-    assert.equal(failedUpgradedRetry.status, 503);
+    assert.equal(failedUpgradedRetry.status, 429);
     assert.equal(runtime.detail(failedId)?.sensitive, true);
 
     // Relax requireSensitive back to false and allow delivery -> stored event MUST stay sensitive: true

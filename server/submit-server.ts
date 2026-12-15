@@ -48,6 +48,7 @@ export interface SubmissionServerOptions {
   authenticate(headerValues: readonly string[] | undefined): AuthResult;
   submit(caller: AuthenticatedCaller, input: unknown): Promise<NotificationStatus>;
   lookup(caller: AuthenticatedCaller, id: string): NotificationStatus | undefined;
+  remaining?: (callerId: string) => number;
   onAudit?: (entry: AuditLogEntry) => void;
 }
 
@@ -123,11 +124,11 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   }
 }
 
-function respondError(response: ServerResponse, error: unknown): void {
+function respondError(response: ServerResponse, error: unknown, rateLimit?: { scope: string; remaining: number }): void {
   const status = error instanceof HttpError ? error.status : 500;
   const code = error instanceof HttpError ? error.code : undefined;
   const headers = error instanceof HttpError ? error.headers : undefined;
-  send(response, status, code ? { error: GENERIC_ERROR, code } : { error: GENERIC_ERROR }, headers);
+  send(response, status, { error: GENERIC_ERROR, code, rateLimit }, headers);
 }
 
 async function isPrivateOwnedDirectory(path: string, uid: number): Promise<boolean> {
@@ -183,6 +184,11 @@ export async function startSubmissionServer(options: SubmissionServerOptions): P
     connectionsCheckingInterval: 1_000,
     maxHeaderSize: 16_384,
   }, (request, response) => {
+    let callerId: string | undefined;
+    function quota() {
+      if (!callerId || !options.remaining) return undefined;
+      return { scope: 'plugin', remaining: options.remaining(callerId) };
+    }
     void (async () => {
       const method = request.method ?? 'UNKNOWN';
       let pathname = '/';
@@ -211,6 +217,7 @@ export async function startSubmissionServer(options: SubmissionServerOptions): P
         throw new HttpError(400, GENERIC_ERROR);
       }
       const { caller } = auth;
+      callerId = caller.id;
 
       if (route === 'submit') {
         if (method !== 'POST') {
@@ -222,7 +229,7 @@ export async function startSubmissionServer(options: SubmissionServerOptions): P
         const input = await readJson(request);
         try {
           const result = await options.submit(caller, input);
-          send(response, 201, toNotificationStatusDto(result));
+          send(response, 201, { ...toNotificationStatusDto(result), rateLimit: quota() });
           return;
         } catch (error) {
           if (error instanceof HttpError && error.status === 403) {
@@ -248,13 +255,13 @@ export async function startSubmissionServer(options: SubmissionServerOptions): P
         try { id = decodeURIComponent(rawId!); } catch { throw new HttpError(404, GENERIC_ERROR); }
         const result = options.lookup(caller, id);
         if (result === undefined) throw new HttpError(404, GENERIC_ERROR);
-        send(response, 200, toNotificationStatusDto(result));
+        send(response, 200, { ...toNotificationStatusDto(result), rateLimit: quota() });
         return;
       }
 
       throw new HttpError(404, GENERIC_ERROR);
     })().catch((error: unknown) => {
-      if (!response.headersSent) respondError(response, error);
+      if (!response.headersSent) respondError(response, error, error instanceof HttpError && [429, 503].includes(error.status) ? quota() : undefined);
       else response.destroy();
     });
   });

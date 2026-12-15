@@ -63,7 +63,7 @@ test("the isolated Paseo daemon accepts text, returns attachments, and restores 
     connectTimeoutMs: 5_000,
   });
   const client = connectClient();
-  let previousStatus;
+  let expectedAfterRestart;
   try {
     await client.connect();
     const id = { eventId };
@@ -75,7 +75,8 @@ test("the isolated Paseo daemon accepts text, returns attachments, and restores 
     const status = await call("GET", `${path}/${eventId}`);
     assert.equal(status.body.status, "opened");
     assert.ok(status.body.acceptedAt && status.body.openedAt);
-    previousStatus = status.body;
+    assert.deepEqual(status.body.rateLimit, { scope: "plugin", remaining: 2 });
+    expectedAfterRestart = { ...status.body, rateLimit: { scope: "plugin", remaining: 3 } };
 
     const png = Buffer.from("89504e470d0a1a0a0000000d494844520000000100000001", "hex");
     const pdf = Buffer.concat([Buffer.from("%PDF-1.0\n"), Buffer.alloc(60_000, 32)]);
@@ -125,8 +126,8 @@ test("the isolated Paseo daemon accepts text, returns attachments, and restores 
   const reconnected = connectClient();
   try {
     await reconnected.connect();
-    assert.deepEqual((await call("GET", `${path}/${eventId}`)).body, previousStatus);
-    assert.deepEqual((await call("POST", path, sample)).body, previousStatus);
+    assert.deepEqual((await call("GET", `${path}/${eventId}`)).body, expectedAfterRestart);
+    assert.deepEqual((await call("POST", path, sample)).body, expectedAfterRestart);
     const detail = await reconnected.invokePluginRpc("paseo-notify", "event.detail", { eventId });
     assert.equal(detail.body, sample.body);
     assert.equal(detail.status, "opened");

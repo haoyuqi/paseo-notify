@@ -29,13 +29,13 @@ test("limits the summary while preserving whole Unicode characters", () => {
 test("only sent and deduplicated results count as accepted", async () => {
   assert.equal(await sendNotification({
     async send() { return { status: "rate_limited" }; },
-  }, event), false);
+  }, event), "rate_limited");
   assert.equal(await sendNotification({
     async send() { return { status: "sent", notificationId: "fixture" }; },
-  }, event), true);
+  }, event), "accepted");
   assert.equal(await sendNotification({
     async send() { return { status: "deduplicated", notificationId: "fixture" }; },
-  }, event), true);
+  }, event), "accepted");
 });
 
 test("transport errors fail the current attempt without another send", async () => {
@@ -46,6 +46,6 @@ test("transport errors fail the current attempt without another send", async () 
       throw new Error("Synthetic transport failure");
     },
   }, event);
-  assert.equal(accepted, false);
+  assert.equal(accepted, "failed");
   assert.equal(sends, 1);
 });

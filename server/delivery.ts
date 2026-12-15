@@ -17,13 +17,14 @@ export function pushPayload(event: Deliverable): Parameters<PluginNotifications[
   };
 }
 
-export async function sendNotification(notifications: PluginNotifications, event: Deliverable): Promise<boolean> {
+export async function sendNotification(notifications: PluginNotifications, event: Deliverable): Promise<"accepted" | "rate_limited" | "failed"> {
   const payload = pushPayload(event);
   try {
     const result = await notifications.send(payload);
-    return result.status === "sent" || result.status === "deduplicated";
+    if (result.status === "rate_limited") return "rate_limited";
+    return result.status === "sent" || result.status === "deduplicated" ? "accepted" : "failed";
   } catch {
     // Transport errors can contain private event data.
-    return false;
+    return "failed";
   }
 }
