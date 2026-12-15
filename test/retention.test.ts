@@ -72,11 +72,24 @@ test("retention sweeps orphaned unaccepted one-shot events while preserving expl
     assert.equal(store.getById(oneShotFailed.id)?.status, "failed");
     assert.equal(store.getById(explicitFailed.id)?.status, "failed");
 
-    // After ONE_SHOT_FAILED_RETENTION_MS passes, orphaned one-shot is purged while explicit-key remains
-    sweepRetention(store, directory, 30, new Date(Date.parse(oneShotFailed.createdAt) + ONE_SHOT_FAILED_RETENTION_MS + 1_000));
+    // After ONE_SHOT_FAILED_RETENTION_MS passes, in-flight one-shot is preserved while orphaned one-shot is purged
+    const inFlight = store.submit({ ...base, idempotencyKey: "gen-inflight", explicitEventKey: false });
+    sweepRetention(
+      store,
+      directory,
+      30,
+      new Date(Date.parse(inFlight.createdAt) + ONE_SHOT_FAILED_RETENTION_MS + 1_000),
+      new Set([inFlight.id]),
+    );
     assert.equal(store.getById(oneShotFailed.id), undefined);
+    assert.equal(store.getById(inFlight.id)?.status, "failed");
     assert.equal(store.getById(explicitFailed.id)?.status, "failed");
-    assert.deepEqual(store.countFailedEvents("fixture"), { caller: 1, global: 1 });
+    assert.deepEqual(store.countFailedEvents("fixture"), {
+      caller: 1,
+      global: 1,
+      oneShotCaller: 1,
+      oneShotGlobal: 1,
+    });
   } finally {
     store.close();
     rmSync(directory, { recursive: true, force: true });

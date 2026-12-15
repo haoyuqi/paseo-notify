@@ -477,3 +477,106 @@ test("supports minimal standard JSON, third-party webhook mapping, and failed-ev
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("in-flight one-shot delivery survives retention sweep and unknown-outcome transport failure stays openable until TTL", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "notify-oneshot-safety-"));
+  const token = "pn_os0001.3333333333333333333333333333333333333333333";
+  const config = parseNotifyConfig(
+    { schemaVersion: 2 },
+    {
+      oneshot: {
+        schemaVersion: 2,
+        keys: [{ id: "os0001", tokenHash: hashToken(token) }],
+        policy: { allowAttachments: true },
+      },
+    },
+  );
+  const pdfBase64 = Buffer.from("%PDF-1.0\nhello").toString("base64");
+  let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
+  let releaseSend: (() => void) | undefined;
+  let sendStarted: (() => void) | undefined;
+  let mode: "pause-then-sent" | "throw-after-capture" = "pause-then-sent";
+  const capturedKeys: string[] = [];
+
+  function post(payload: unknown) {
+    return new Promise<{ status: number | undefined; body: Record<string, unknown> }>((resolve, reject) => {
+      const address = runtime?.address;
+      if (!address) return reject(new Error("Runtime listener is not started"));
+      const body = JSON.stringify(payload);
+      const req = request({
+        host: address.host,
+        port: address.port,
+        path: "/v1/notifications",
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(body),
+        },
+      }, (res) => {
+        let raw = "";
+        res.setEncoding("utf8").on("data", (chunk: string) => { raw += chunk; });
+        res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(raw) }));
+      });
+      req.on("error", reject);
+      req.end(body);
+    });
+  }
+
+  try {
+    runtime = await startRuntime(directory, config, {
+      async send(payload) {
+        if (payload.key) capturedKeys.push(payload.key);
+        if (mode === "pause-then-sent") {
+          sendStarted?.();
+          await new Promise<void>((resolve) => { releaseSend = resolve; });
+          return { status: "sent", notificationId: "ok" };
+        }
+        throw new Error("Ack lost after downstream accepted");
+      },
+    }, { portOverride: 0, maxFailedEventsPerCaller: 1, maxOneShotFailedPerCaller: 1 });
+
+    // 1. In-flight one-shot delivery MUST survive a retention sweep past the 5-minute threshold
+    const startedPromise = new Promise<void>((resolve) => { sendStarted = resolve; });
+    const inFlightResponse = post({
+      title: "Slow push",
+      body: "Still delivering",
+      attachments: [{ name: "a.pdf", mime: "application/pdf", base64: pdfBase64 }],
+    });
+    await startedPromise;
+    runtime.sweepNow(new Date(Date.now() + 10 * 60_000));
+    releaseSend?.();
+
+    const accepted = await inFlightResponse;
+    assert.equal(accepted.status, 201);
+    const acceptedId = String(accepted.body.id);
+    assert.equal(runtime.detail(acceptedId)?.status, "accepted");
+    assert.equal(Buffer.from(runtime.attachment(acceptedId, 0, 0, 1024)?.base64 ?? "", "base64").toString(), "%PDF-1.0\nhello");
+
+    // 2. Transport failure (unknown outcome) keeps the one-shot event openable, does not block explicit-key events, and cleans up after TTL
+    mode = "throw-after-capture";
+    const unknownOutcome = await post({
+      title: "Ambiguous push",
+      body: "May have arrived",
+      attachments: [{ name: "b.pdf", mime: "application/pdf", base64: pdfBase64 }],
+    });
+    assert.equal(unknownOutcome.status, 503);
+    assert.equal(unknownOutcome.body.code, "delivery_failed");
+    const unknownId = capturedKeys[1]!;
+    assert.equal(runtime.detail(unknownId)?.title, "Ambiguous push");
+    assert.ok(runtime.attachment(unknownId, 0, 0, 1024));
+
+    // Explicit-key event still has its own separate failed-event budget (not blocked by one-shot unknown-outcome)
+    const explicitAttempt = await post({ eventKey: "explicit-1", title: "Explicit", body: "Retryable" });
+    assert.equal(explicitAttempt.status, 503);
+    assert.equal(explicitAttempt.body.code, "delivery_failed");
+
+    // After 6 minutes, sweepNow removes the unaccepted one-shot row while preserving the explicit-key failed row
+    runtime.sweepNow(new Date(Date.now() + 6 * 60_000));
+    assert.equal(runtime.detail(unknownId), undefined);
+    assert.equal(runtime.detail(capturedKeys[2]!)?.status, "failed");
+  } finally {
+    await runtime?.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

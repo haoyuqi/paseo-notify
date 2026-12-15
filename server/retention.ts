@@ -9,12 +9,13 @@ export function sweepRetention(
   attachmentDirectory: string,
   days: number,
   now = new Date(),
+  inFlightEventIds?: ReadonlySet<string>,
 ): void {
   if (!Number.isInteger(days) || days < 1 || days > 365) throw new RangeError("Invalid retention period");
   const cutoff = new Date(now.getTime() - days * 86_400_000);
   store.purgeExpired(cutoff.toISOString());
   const oneShotCutoff = new Date(now.getTime() - ONE_SHOT_FAILED_RETENTION_MS);
-  store.purgeFailedOneShot?.(oneShotCutoff.toISOString());
+  store.purgeFailedOneShot?.(oneShotCutoff.toISOString(), inFlightEventIds);
   const referenced = store.attachmentHashes();
 
   for (const entry of readdirSync(attachmentDirectory, { withFileTypes: true })) {

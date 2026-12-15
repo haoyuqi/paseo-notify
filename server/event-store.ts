@@ -194,18 +194,32 @@ export class EventStore {
     return row ? this.toEvent(row) : undefined;
   }
 
-  /** Count retained unaccepted (`failed`) events for storage admission control. */
-  countFailedEvents(ownerId: string): { caller: number; global: number } {
+  /** Count retained unaccepted (`failed`) events separately for explicit-key vs one-shot submissions. */
+  countFailedEvents(ownerId: string): {
+    caller: number;
+    global: number;
+    oneShotCaller: number;
+    oneShotGlobal: number;
+  } {
     const row = this.database.prepare(`
       SELECT
-        COUNT(*) AS global_count,
-        COALESCE(SUM(CASE WHEN owner_id = ? THEN 1 ELSE 0 END), 0) AS caller_count
+        COALESCE(SUM(CASE WHEN explicit_event_key = 1 THEN 1 ELSE 0 END), 0) AS global_count,
+        COALESCE(SUM(CASE WHEN explicit_event_key = 1 AND owner_id = ? THEN 1 ELSE 0 END), 0) AS caller_count,
+        COALESCE(SUM(CASE WHEN explicit_event_key = 0 THEN 1 ELSE 0 END), 0) AS one_shot_global_count,
+        COALESCE(SUM(CASE WHEN explicit_event_key = 0 AND owner_id = ? THEN 1 ELSE 0 END), 0) AS one_shot_caller_count
       FROM events
       WHERE status = 'failed'
-    `).get(ownerId) as { global_count: number; caller_count: number } | undefined;
+    `).get(ownerId, ownerId) as {
+      global_count: number;
+      caller_count: number;
+      one_shot_global_count: number;
+      one_shot_caller_count: number;
+    } | undefined;
     return {
       caller: Number(row?.caller_count ?? 0),
       global: Number(row?.global_count ?? 0),
+      oneShotCaller: Number(row?.one_shot_caller_count ?? 0),
+      oneShotGlobal: Number(row?.one_shot_global_count ?? 0),
     };
   }
 
@@ -219,17 +233,28 @@ export class EventStore {
     return Number(result.changes) === 1;
   }
 
-  /** Delete orphaned unaccepted one-shot events created strictly before the cutoff (e.g. after a crash). */
-  purgeFailedOneShot(before: string): void {
+  /** Delete orphaned unaccepted one-shot events created strictly before the cutoff, excluding in-flight IDs. */
+  purgeFailedOneShot(before: string, excludeEventIds?: ReadonlySet<string>): void {
     const cutoff = new Date(before);
     if (!Number.isFinite(cutoff.getTime())) {
       throw new RangeError('before must be a valid date');
     }
+    const excluded = excludeEventIds && excludeEventIds.size > 0 ? [...excludeEventIds] : [];
+    if (excluded.length === 0) {
+      this.database.prepare(`
+        DELETE FROM events
+        WHERE explicit_event_key = 0 AND status = 'failed'
+          AND accepted_at IS NULL AND opened_at IS NULL AND created_at < ?
+      `).run(cutoff.toISOString());
+      return;
+    }
+    const placeholders = excluded.map(() => '?').join(', ');
     this.database.prepare(`
       DELETE FROM events
       WHERE explicit_event_key = 0 AND status = 'failed'
         AND accepted_at IS NULL AND opened_at IS NULL AND created_at < ?
-    `).run(cutoff.toISOString());
+        AND id NOT IN (${placeholders})
+    `).run(cutoff.toISOString(), ...excluded);
   }
 
   /** Delete daemon-accepted events accepted strictly before the valid cutoff. */

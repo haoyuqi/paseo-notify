@@ -32,7 +32,7 @@ import {
 import { applyCallerMapping, MappingExecutionError } from "./event-mapper.ts";
 import { EventStore, type StoredEvent } from "./event-store.ts";
 import { createRateLimiter } from "./rate-limiter.ts";
-import { sweepRetention } from "./retention.ts";
+import { ONE_SHOT_FAILED_RETENTION_MS, sweepRetention } from "./retention.ts";
 import {
   HttpError,
   startSubmissionServer,
@@ -42,11 +42,15 @@ import {
 
 export const MAX_FAILED_EVENTS_PER_CALLER = 200;
 export const MAX_FAILED_EVENTS_GLOBAL = 1_000;
+export const MAX_ONE_SHOT_FAILED_PER_CALLER = 50;
+export const MAX_ONE_SHOT_FAILED_GLOBAL = 200;
 
 export interface StartRuntimeOptions {
   readonly portOverride?: number;
   readonly maxFailedEventsPerCaller?: number;
   readonly maxFailedEventsGlobal?: number;
+  readonly maxOneShotFailedPerCaller?: number;
+  readonly maxOneShotFailedGlobal?: number;
 }
 
 function status(event: StoredEvent): NotificationStatus {
@@ -110,6 +114,8 @@ export async function startRuntime(
   const deliveryAttempts = new Map<string, Promise<StoredEvent>>();
   const maxFailedPerCaller = options.maxFailedEventsPerCaller ?? MAX_FAILED_EVENTS_PER_CALLER;
   const maxFailedGlobal = options.maxFailedEventsGlobal ?? MAX_FAILED_EVENTS_GLOBAL;
+  const maxOneShotFailedPerCaller = options.maxOneShotFailedPerCaller ?? MAX_ONE_SHOT_FAILED_PER_CALLER;
+  const maxOneShotFailedGlobal = options.maxOneShotFailedGlobal ?? MAX_ONE_SHOT_FAILED_GLOBAL;
 
   function isAccepted(event: StoredEvent): boolean {
     return Boolean(event.acceptedAt) || event.status === "accepted" || event.status === "opened";
@@ -135,11 +141,13 @@ export async function startRuntime(
     const attempt = Promise.resolve().then(async () => {
       const result = await sendNotification(notifications, event);
       if (result === "rate_limited") {
+        // Paseo definitively rejected delivery; safe to remove an unretryable one-shot record immediately.
         cleanupOneShotFailure(event);
         throw new HttpError(429, "Paseo limit reached", "paseo_rate_limited");
       }
       if (result === "failed") {
-        cleanupOneShotFailure(event);
+        // Transport errors have an unknown outcome (push may have been sent before ack loss);
+        // keep one-shot rows bounded until retention sweeps them rather than deleting immediately.
         throw new HttpError(503, "Notification delivery failed", "delivery_failed");
       }
       const accepted = store.markAccepted(event.ownerId, event.id);
@@ -226,10 +234,26 @@ export async function startRuntime(
             return handleExistingEvent(caller, previous);
           }
 
-          // 11. Storage admission check for retained unaccepted (failed) events
-          const failedCounts = store.countFailedEvents(caller.id);
-          if (failedCounts.caller >= maxFailedPerCaller || failedCounts.global >= maxFailedGlobal) {
-            throw new HttpError(503, "Notification storage capacity reached", "storage_capacity_reached");
+          // 11. Storage admission check for retained unaccepted (failed) events (explicit-key vs one-shot separated)
+          let failedCounts = store.countFailedEvents(caller.id);
+          if (explicitEventKey) {
+            if (failedCounts.caller >= maxFailedPerCaller || failedCounts.global >= maxFailedGlobal) {
+              throw new HttpError(503, "Notification storage capacity reached", "storage_capacity_reached");
+            }
+          } else if (
+            failedCounts.oneShotCaller >= maxOneShotFailedPerCaller ||
+            failedCounts.oneShotGlobal >= maxOneShotFailedGlobal
+          ) {
+            // Reclaim expired unaccepted one-shot rows before rejecting on capacity.
+            const oneShotCutoff = new Date(Date.now() - ONE_SHOT_FAILED_RETENTION_MS);
+            store.purgeFailedOneShot(oneShotCutoff.toISOString(), new Set(deliveryAttempts.keys()));
+            failedCounts = store.countFailedEvents(caller.id);
+            if (
+              failedCounts.oneShotCaller >= maxOneShotFailedPerCaller ||
+              failedCounts.oneShotGlobal >= maxOneShotFailedGlobal
+            ) {
+              throw new HttpError(503, "Notification storage capacity reached", "storage_capacity_reached");
+            }
           }
 
           // No await between this preflight and deliverOnce, which charges once per attempt.
@@ -286,9 +310,9 @@ export async function startRuntime(
     throw error;
   }
 
-  const cleanExpired = () => {
+  const cleanExpired = (now = new Date()) => {
     try {
-      sweepRetention(store, attachmentDirectory, config.retentionDays ?? 30);
+      sweepRetention(store, attachmentDirectory, config.retentionDays ?? 30, now, new Set(deliveryAttempts.keys()));
     } catch {
       console.warn("Paseo Notify retention sweep failed");
     }
@@ -301,6 +325,9 @@ export async function startRuntime(
   return {
     address: serverHandle?.address,
     conversations,
+    sweepNow(now = new Date()) {
+      cleanExpired(now);
+    },
     detail(id: string) {
       return store.getById(id);
     },
