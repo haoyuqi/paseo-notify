@@ -12,7 +12,7 @@ Fix the push key to the stored event UUID and replay the original event rather t
 
 Migrate legacy databases transactionally while preserving accepted and opened timestamps, attachments, click behavior, and conversation associations, defaulting `tags` to `[]` and `conversation_prompt` to `null`. Legacy unaccepted `queued` rows become `failed` and receive no startup delivery. Treat an opened row with null `accepted_at` as already delivered enough to suppress replay, and do not fabricate an acceptance time.
 
-Retention deletes only rows with `accepted_at` past the configured cutoff. Keep failed and other unaccepted rows and their attachments until an explicit successful replay or operator cleanup.
+Retention deletes accepted rows with `accepted_at` past the configured cutoff, plus crash-orphaned unaccepted one-shot rows (`explicit_event_key = 0`) past the short 5-minute window. Definitively failed one-shot submissions are removed immediately on delivery failure so they cannot exhaust the failed-event backlog cap. Keep explicit-key failed rows and their attachments until an explicit successful replay or operator cleanup.
 
 Confirm conversation creation in the client. Snapshot both the canonical resolved conversation target and any trusted server-side `defaults.prompt` at submission time, and independently re-verify confirmation, `clickBehavior`, caller enabled state, policy, canonical directory match, and unchanged `defaults.prompt` (fail-closed revocation) before first-time Agent creation (while allowing Paseo users to reopen already-associated conversations). Frame event fields as JSON under `Untrusted event data:` after fixed safety instructions and trusted `Operator instructions:`.
 

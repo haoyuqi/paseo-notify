@@ -567,11 +567,19 @@ export function parseNotifyConfig(
       issues.push({ code: "CONFIG_INVALID_POLICY", path: `${callerPath}.defaults.prompt` });
     }
 
-    if (defaults?.conversation) {
+    if (defaults?.conversation || defaults?.clickBehavior === "conversation") {
       if (!conv?.enabled) {
-        issues.push({ code: "CONFIG_INVALID_POLICY", path: `${callerPath}.defaults.conversation` });
+        if (defaults?.conversation) {
+          issues.push({ code: "CONFIG_INVALID_POLICY", path: `${callerPath}.defaults.conversation` });
+        }
       } else {
-        validateConversationTargetDefaults(parsedGlobal.data, conv, defaults.conversation, callerPath, issues);
+        validateConversationTargetDefaults(
+          parsedGlobal.data,
+          conv,
+          defaults.conversation ?? {},
+          callerPath,
+          issues,
+        );
       }
     }
 

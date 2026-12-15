@@ -365,20 +365,25 @@ function scalarToString(value: unknown, requireSafeInteger = false): string {
   throw new MappingExecutionError("Expected scalar value");
 }
 
+function sliceUtf16Safe(text: string, maxUnits: number): string {
+  if (maxUnits <= 0) return "";
+  if (text.length <= maxUnits) return text;
+  let cut = maxUnits;
+  const lastCode = text.charCodeAt(cut - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    cut -= 1;
+  }
+  return text.slice(0, cut);
+}
+
 /**
  * Truncate a string to at most `maxLength` UTF-16 code units without splitting
  * a surrogate pair, appending an ellipsis within the limit when truncated.
  */
-export function truncateUtf16Safe(text: string, maxLength: number): string {
-  if (text.length <= maxLength) return text;
-  if (maxLength <= 1) return text.slice(0, maxLength);
-  let cut = maxLength - 1;
-  const lastCode = text.charCodeAt(cut - 1);
-  // Avoid leaving an unpaired high surrogate at the boundary.
-  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
-    cut -= 1;
-  }
-  return `${text.slice(0, cut)}…`;
+export function truncateUtf16Safe(text: string, maxLength: number, forceEllipsis = false): string {
+  if (!forceEllipsis && text.length <= maxLength) return text;
+  if (maxLength <= 1) return sliceUtf16Safe(text, maxLength);
+  return `${sliceUtf16Safe(text, maxLength - 1)}…`;
 }
 
 function evaluateTextRule(
@@ -398,9 +403,12 @@ function evaluateTextRule(
     return undefined;
   }
 
-  // Template evaluation with bounded accumulation to prevent memory amplification.
-  const budget = rule.truncate ? maxLength + 1 : maxLength + 1;
+  // Template evaluation with bounded, surrogate-safe accumulation after skipping leading whitespace.
+  const budget = maxLength + 1;
   let result = "";
+  let seenNonWhitespace = false;
+  let overflowed = false;
+
   for (const part of rule.parts) {
     let chunk: string;
     if (part.kind === "literal") {
@@ -415,20 +423,28 @@ function evaluateTextRule(
         throw new MappingExecutionError("Empty template reference");
       }
     }
+
+    if (!seenNonWhitespace) {
+      chunk = chunk.trimStart();
+      if (chunk.length === 0) continue;
+      seenNonWhitespace = true;
+    }
+
     if (result.length + chunk.length > budget) {
       if (!rule.truncate) {
         throw new MappingExecutionError("Mapped text exceeds maximum length");
       }
       const remaining = Math.max(0, budget - result.length);
-      result += chunk.slice(0, remaining);
+      result += sliceUtf16Safe(chunk, remaining);
+      overflowed = true;
       break;
     }
     result += chunk;
   }
 
-  const trimmed = result.trim();
+  const trimmed = result.trimEnd();
   if (trimmed.length === 0) return undefined;
-  return rule.truncate ? truncateUtf16Safe(trimmed, maxLength) : trimmed;
+  return rule.truncate ? truncateUtf16Safe(trimmed, maxLength, overflowed) : trimmed;
 }
 
 function extractFirstPresent(root: Record<string, unknown>, paths: readonly CompiledPath[]): unknown {

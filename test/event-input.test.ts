@@ -52,11 +52,61 @@ test("supports minimal standard wire JSON, caller defaults, tag dedup, and provi
     title: "Alert",
     body: "Body",
     conversation: { provider: "example/b" },
-  }));
+  }), "example/a");
   assert.equal(switched.ok, true);
   if (switched.ok) {
     const canonical = eventInputSchema.parse(switched.candidate);
     assert.deepEqual(canonical.conversation, { project: "ops", provider: "example/b" });
+  }
+
+  // Switching away from an implicitly inherited global default provider also drops default modeId & thinkingOptionId
+  const implicitSwitched = applyCallerDefaults("backup-job", {
+    clickBehavior: "conversation",
+    conversation: { project: "ops", modeId: "review", thinkingOptionId: "high" },
+  }, standardWireEventSchema.parse({
+    title: "Alert",
+    body: "Body",
+    conversation: { provider: "example/b" },
+  }), "example/a");
+  assert.equal(implicitSwitched.ok, true);
+  if (implicitSwitched.ok) {
+    const canonical = eventInputSchema.parse(implicitSwitched.candidate);
+    assert.deepEqual(canonical.conversation, { project: "ops", provider: "example/b" });
+  }
+
+  // Keeping the same global default provider retains caller's default modeId & thinkingOptionId
+  const implicitKept = applyCallerDefaults("backup-job", {
+    clickBehavior: "conversation",
+    conversation: { project: "ops", modeId: "review", thinkingOptionId: "high" },
+  }, standardWireEventSchema.parse({
+    title: "Alert",
+    body: "Body",
+    conversation: { provider: "example/a" },
+  }), "example/a");
+  assert.equal(implicitKept.ok, true);
+  if (implicitKept.ok) {
+    const canonical = eventInputSchema.parse(implicitKept.candidate);
+    assert.deepEqual(canonical.conversation, {
+      project: "ops",
+      provider: "example/a",
+      modeId: "review",
+      thinkingOptionId: "high",
+    });
+  }
+
+  // Explicit modeId on switched provider is preserved
+  const switchedExplicitMode = applyCallerDefaults("backup-job", {
+    clickBehavior: "conversation",
+    conversation: { project: "ops", modeId: "review", thinkingOptionId: "high" },
+  }, standardWireEventSchema.parse({
+    title: "Alert",
+    body: "Body",
+    conversation: { provider: "example/b", modeId: "plan" },
+  }), "example/a");
+  assert.equal(switchedExplicitMode.ok, true);
+  if (switchedExplicitMode.ok) {
+    const canonical = eventInputSchema.parse(switchedExplicitMode.candidate);
+    assert.deepEqual(canonical.conversation, { project: "ops", provider: "example/b", modeId: "plan" });
   }
 
   // Explicit conversation on details event is rejected

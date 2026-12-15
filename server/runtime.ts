@@ -58,7 +58,11 @@ function status(event: StoredEvent): NotificationStatus {
   };
 }
 
-function parseCallerSubmission(caller: AuthenticatedCaller, rawInput: unknown): EventInput {
+function parseCallerSubmission(
+  caller: AuthenticatedCaller,
+  rawInput: unknown,
+  globalDefaultProvider?: string,
+): { readonly event: EventInput; readonly explicitEventKey: boolean } {
   let wire;
   if (caller.mapping) {
     try {
@@ -77,7 +81,7 @@ function parseCallerSubmission(caller: AuthenticatedCaller, rawInput: unknown): 
     wire = parsedWire.data;
   }
 
-  const withDefaults = applyCallerDefaults(caller.id, caller.defaults, wire);
+  const withDefaults = applyCallerDefaults(caller.id, caller.defaults, wire, globalDefaultProvider);
   if (!withDefaults.ok) {
     throw new HttpError(400, "Invalid conversation options", withDefaults.reason);
   }
@@ -86,7 +90,7 @@ function parseCallerSubmission(caller: AuthenticatedCaller, rawInput: unknown): 
   if (!canonical.success) {
     throw new HttpError(400, "Invalid notification", "invalid_notification");
   }
-  return canonical.data;
+  return { event: canonical.data, explicitEventKey: withDefaults.explicitEventKey };
 }
 
 export async function startRuntime(
@@ -111,6 +115,17 @@ export async function startRuntime(
     return Boolean(event.acceptedAt) || event.status === "accepted" || event.status === "opened";
   }
 
+  function cleanupOneShotFailure(event: StoredEvent): void {
+    if (event.explicitEventKey) return;
+    if (!store.deleteUnacceptedOneShot(event.ownerId, event.id)) return;
+    if (event.attachments.length === 0) return;
+    const referenced = store.attachmentHashes();
+    for (const attachment of event.attachments) {
+      if (referenced.has(attachment.sha256)) continue;
+      try { unlinkSync(join(attachmentDirectory, attachment.sha256)); } catch { /* Already removed. */ }
+    }
+  }
+
   function deliverOnce(event: StoredEvent): Promise<StoredEvent> {
     if (isAccepted(event)) return Promise.resolve(event);
     const current = deliveryAttempts.get(event.id);
@@ -120,9 +135,11 @@ export async function startRuntime(
     const attempt = Promise.resolve().then(async () => {
       const result = await sendNotification(notifications, event);
       if (result === "rate_limited") {
+        cleanupOneShotFailure(event);
         throw new HttpError(429, "Paseo limit reached", "paseo_rate_limited");
       }
       if (result === "failed") {
+        cleanupOneShotFailure(event);
         throw new HttpError(503, "Notification delivery failed", "delivery_failed");
       }
       const accepted = store.markAccepted(event.ownerId, event.id);
@@ -169,7 +186,7 @@ export async function startRuntime(
         authenticate: (headers) => authenticator.authenticate(headers),
         async submit(caller, input) {
           // 4. Input parsing, mapping, caller defaults, and canonical validation
-          const event = parseCallerSubmission(caller, input);
+          const { event, explicitEventKey } = parseCallerSubmission(caller, input, config.conversation?.provider);
 
           // 5. Stage 1 authorization (caller capabilities)
           const basicAuth = authorizeBasicSubmission(config, caller, event);
@@ -245,6 +262,7 @@ export async function startRuntime(
             conversationOptions: event.conversation,
             resolvedConversationTarget: resolvedTarget,
             conversationPrompt,
+            explicitEventKey,
             attachments,
           });
           if (!created) {

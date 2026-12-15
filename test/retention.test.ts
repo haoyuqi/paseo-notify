@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { EventStore } from "../server/event-store.ts";
-import { sweepRetention } from "../server/retention.ts";
+import { ONE_SHOT_FAILED_RETENTION_MS, sweepRetention } from "../server/retention.ts";
 
 test("retention removes unreferenced plugin files only", () => {
   const directory = mkdtempSync(join(tmpdir(), "notify-retention-"));
@@ -50,6 +50,33 @@ test("expired accepted events release attachments only after the last live refer
     sweepRetention(store, directory, 30, later);
     assert.equal(store.getById(failed.id), undefined);
     assert.ok(!readdirSync(directory).includes(sha256));
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("retention sweeps orphaned unaccepted one-shot events while preserving explicit-key failed events", () => {
+  const directory = mkdtempSync(join(tmpdir(), "notify-retention-oneshot-"));
+  const store = new EventStore(join(directory, "events.sqlite"));
+  try {
+    const base = {
+      ownerId: "fixture", source: "fixture", title: "Test", body: "Synthetic body",
+      severity: "info", occurredAt: "2026-01-01T00:00:00Z",
+    };
+    const oneShotFailed = store.submit({ ...base, idempotencyKey: "gen-1", explicitEventKey: false });
+    const explicitFailed = store.submit({ ...base, idempotencyKey: "exp-1", explicitEventKey: true });
+
+    // Before TTL passes, both remain
+    sweepRetention(store, directory, 30, new Date(Date.parse(oneShotFailed.createdAt) + 60_000));
+    assert.equal(store.getById(oneShotFailed.id)?.status, "failed");
+    assert.equal(store.getById(explicitFailed.id)?.status, "failed");
+
+    // After ONE_SHOT_FAILED_RETENTION_MS passes, orphaned one-shot is purged while explicit-key remains
+    sweepRetention(store, directory, 30, new Date(Date.parse(oneShotFailed.createdAt) + ONE_SHOT_FAILED_RETENTION_MS + 1_000));
+    assert.equal(store.getById(oneShotFailed.id), undefined);
+    assert.equal(store.getById(explicitFailed.id)?.status, "failed");
+    assert.deepEqual(store.countFailedEvents("fixture"), { caller: 1, global: 1 });
   } finally {
     store.close();
     rmSync(directory, { recursive: true, force: true });

@@ -30,6 +30,7 @@ const eventTable = (name: string, ifNotExists = false) => `
     conversation_options TEXT NOT NULL DEFAULT '{}',
     resolved_conversation_target TEXT,
     conversation_prompt TEXT,
+    explicit_event_key INTEGER NOT NULL DEFAULT 1,
     UNIQUE (owner_id, idempotency_key)
   )
 `;
@@ -38,7 +39,7 @@ const eventColumns = `
   id, owner_id, idempotency_key, source, title, body, severity, occurred_at,
   status, created_at, accepted_at, opened_at, conversation_id, sensitive,
   tags, click_behavior, attachments, conversation_options, resolved_conversation_target,
-  conversation_prompt
+  conversation_prompt, explicit_event_key
 `;
 
 export interface AttachmentMetadata {
@@ -63,6 +64,7 @@ export interface NewEvent {
   conversationOptions?: ConversationOverrides;
   resolvedConversationTarget?: ResolvedConversationTarget | null;
   conversationPrompt?: string | null;
+  explicitEventKey?: boolean;
 }
 
 export interface StoredEvent {
@@ -86,6 +88,7 @@ export interface StoredEvent {
   conversationOptions: ConversationOverrides;
   resolvedConversationTarget: ResolvedConversationTarget | null;
   conversationPrompt: string | null;
+  explicitEventKey: boolean;
 }
 
 function parseStoredTags(raw: unknown): string[] {
@@ -139,8 +142,8 @@ export class EventStore {
       INSERT INTO events (
         id, owner_id, idempotency_key, source, title, body, severity,
         occurred_at, status, created_at, sensitive, tags, click_behavior, attachments,
-        conversation_options, resolved_conversation_target, conversation_prompt
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?)
+        conversation_options, resolved_conversation_target, conversation_prompt, explicit_event_key
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (owner_id, idempotency_key) DO NOTHING
     `).run(
       id,
@@ -159,6 +162,7 @@ export class EventStore {
       JSON.stringify(input.conversationOptions ?? {}),
       input.resolvedConversationTarget ? JSON.stringify(input.resolvedConversationTarget) : null,
       input.conversationPrompt ?? null,
+      input.explicitEventKey === false ? 0 : 1,
     );
 
     const row = this.database.prepare(
@@ -203,6 +207,29 @@ export class EventStore {
       caller: Number(row?.caller_count ?? 0),
       global: Number(row?.global_count ?? 0),
     };
+  }
+
+  /** Delete a definitively failed one-shot event (server-generated key) that cannot be retried by the caller. */
+  deleteUnacceptedOneShot(ownerId: string, eventId: string): boolean {
+    const result = this.database.prepare(`
+      DELETE FROM events
+      WHERE owner_id = ? AND id = ? AND explicit_event_key = 0
+        AND status = 'failed' AND accepted_at IS NULL AND opened_at IS NULL
+    `).run(ownerId, eventId);
+    return Number(result.changes) === 1;
+  }
+
+  /** Delete orphaned unaccepted one-shot events created strictly before the cutoff (e.g. after a crash). */
+  purgeFailedOneShot(before: string): void {
+    const cutoff = new Date(before);
+    if (!Number.isFinite(cutoff.getTime())) {
+      throw new RangeError('before must be a valid date');
+    }
+    this.database.prepare(`
+      DELETE FROM events
+      WHERE explicit_event_key = 0 AND status = 'failed'
+        AND accepted_at IS NULL AND opened_at IS NULL AND created_at < ?
+    `).run(cutoff.toISOString());
   }
 
   /** Delete daemon-accepted events accepted strictly before the valid cutoff. */
@@ -305,6 +332,7 @@ export class EventStore {
         ? (JSON.parse(row.resolved_conversation_target as string) as ResolvedConversationTarget)
         : null,
       conversationPrompt: typeof row.conversation_prompt === 'string' ? row.conversation_prompt : null,
+      explicitEventKey: row.explicit_event_key !== 0,
     };
   }
 
@@ -325,6 +353,7 @@ export class EventStore {
       this.ensureColumn('conversation_options', "TEXT NOT NULL DEFAULT '{}'");
       this.ensureColumn('resolved_conversation_target', 'TEXT');
       this.ensureColumn('conversation_prompt', 'TEXT');
+      this.ensureColumn('explicit_event_key', 'INTEGER NOT NULL DEFAULT 1');
 
       const row = this.database.prepare(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'",
@@ -346,7 +375,7 @@ export class EventStore {
           END,
           created_at, accepted_at, opened_at, conversation_id, sensitive,
           tags, click_behavior, attachments, conversation_options, resolved_conversation_target,
-          conversation_prompt
+          conversation_prompt, explicit_event_key
         FROM events;
         DROP TABLE events;
         ALTER TABLE events_migrated RENAME TO events;

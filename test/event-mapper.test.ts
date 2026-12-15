@@ -180,4 +180,21 @@ test("truncates UTF-16 safely without splitting surrogate pairs and only when op
   const mapped = applyCallerMapping({ a: "x".repeat(100), b: "y".repeat(40_000) }, truncating);
   assert.equal(mapped.title.length, 160);
   assert.equal(mapped.body.length, 32_768);
+
+  // Leading whitespace + emoji right across the 160-unit and 32,768-unit boundaries must remain well-formed UTF-16
+  const edgeTemplate = compileCallerMapping(callerMappingSchema.parse({
+    title: { template: "{{a}}", truncate: true },
+    body: { template: "  {{prefix}}: {{b}}", truncate: true },
+  }));
+  const edgeMapped = applyCallerMapping({
+    a: ` ${"x".repeat(159)}😀`,
+    prefix: "alert",
+    b: `${"y".repeat(32_760)}🚀tail`,
+  }, edgeTemplate);
+  assert.ok(edgeMapped.title.length <= 160);
+  assert.equal(Buffer.from(edgeMapped.title, "utf8").toString("utf8"), edgeMapped.title);
+  assert.ok(edgeMapped.title.endsWith("…"));
+  assert.ok(edgeMapped.body.length <= 32_768);
+  assert.equal(Buffer.from(edgeMapped.body, "utf8").toString("utf8"), edgeMapped.body);
+  assert.ok(edgeMapped.body.endsWith("…"));
 });

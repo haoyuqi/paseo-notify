@@ -83,14 +83,16 @@ function mergeTags(defaultTags: readonly string[] | undefined, eventTags: readon
 function mergeConversationOverrides(
   defaultsConv: CallerDefaults["conversation"] | undefined,
   requestConv: ConversationOverrides | undefined,
+  globalDefaultProvider?: string,
 ): ConversationOverrides | undefined {
   if (!defaultsConv && !requestConv) return undefined;
   const project = requestConv?.project ?? defaultsConv?.project;
+  const effectiveDefaultProvider = defaultsConv?.provider ?? globalDefaultProvider;
   const provider = requestConv?.provider ?? defaultsConv?.provider;
   const providerChanged = Boolean(
     requestConv?.provider !== undefined &&
-    defaultsConv?.provider !== undefined &&
-    requestConv.provider !== defaultsConv.provider,
+    effectiveDefaultProvider !== undefined &&
+    requestConv.provider !== effectiveDefaultProvider,
   );
   const modeId = requestConv?.modeId ?? (providerChanged ? undefined : defaultsConv?.modeId);
   const thinkingOptionId = requestConv?.thinkingOptionId ?? (providerChanged ? undefined : defaultsConv?.thinkingOptionId);
@@ -104,13 +106,15 @@ function mergeConversationOverrides(
 
 /**
  * Apply trusted caller defaults to a standard or mapped wire event before canonical validation.
- * Returns `{ invalidConversationOptions: true }` if a `details` event explicitly supplied `conversation`.
+ * Returns `{ ok: false, reason: "invalid_conversation_options" }` if a `details` event explicitly supplied `conversation`.
  */
 export function applyCallerDefaults(
   callerId: string,
   defaults: CallerDefaults | undefined,
   wire: StandardWireEvent | MappedWireEvent,
-): { readonly ok: true; readonly candidate: Record<string, unknown> } | { readonly ok: false; readonly reason: "invalid_conversation_options" } {
+  globalDefaultProvider?: string,
+): { readonly ok: true; readonly candidate: Record<string, unknown>; readonly explicitEventKey: boolean }
+  | { readonly ok: false; readonly reason: "invalid_conversation_options" } {
   const clickBehavior = ("clickBehavior" in wire ? wire.clickBehavior : undefined) ?? defaults?.clickBehavior ?? "details";
   const requestConversation = "conversation" in wire ? wire.conversation : undefined;
   if (clickBehavior === "details" && requestConversation !== undefined) {
@@ -118,9 +122,10 @@ export function applyCallerDefaults(
   }
 
   const mergedConversation = clickBehavior === "conversation"
-    ? mergeConversationOverrides(defaults?.conversation, requestConversation)
+    ? mergeConversationOverrides(defaults?.conversation, requestConversation, globalDefaultProvider)
     : undefined;
 
+  const explicitEventKey = wire.eventKey !== undefined;
   const candidate: Record<string, unknown> = {
     eventKey: wire.eventKey ?? randomUUID(),
     source: wire.source ?? defaults?.source ?? callerId,
@@ -135,7 +140,7 @@ export function applyCallerDefaults(
     attachments: ("attachments" in wire ? wire.attachments : undefined) ?? [],
   };
 
-  return { ok: true, candidate };
+  return { ok: true, candidate, explicitEventKey };
 }
 
 const magic = {

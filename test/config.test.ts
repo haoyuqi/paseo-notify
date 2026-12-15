@@ -226,6 +226,36 @@ test("validates conversation policy, defaults, and mapping cross-references at s
     },
   }), "CONFIG_INVALID_POLICY");
 
+  // clickBehavior: "conversation" without defaults.conversation when allowedProjects requires an explicit project
+  expectConfigError(() => parseNotifyConfig(baseGlobal, {
+    webhook: {
+      schemaVersion: 2,
+      keys: [],
+      policy: {
+        conversation: { enabled: true, allowedProjects: ["backups"] },
+      },
+      defaults: { clickBehavior: "conversation" },
+      mapping: { title: { path: "title" }, body: { path: "body" } },
+    },
+  }), "CONFIG_INVALID_POLICY");
+
+  // Providing the required project in defaults.conversation passes startup validation
+  const validWebhookConv = parseNotifyConfig(baseGlobal, {
+    webhook: {
+      schemaVersion: 2,
+      keys: [],
+      policy: {
+        conversation: { enabled: true, allowedProjects: ["backups"] },
+      },
+      defaults: {
+        clickBehavior: "conversation",
+        conversation: { project: "backups" },
+      },
+      mapping: { title: { path: "title" }, body: { path: "body" } },
+    },
+  });
+  assert.equal(validWebhookConv.callers.webhook?.defaults?.conversation?.project, "backups");
+
   // Disabled conversation with allowlists
   expectConfigError(() => parseNotifyConfig(baseGlobal, {
     ops: {

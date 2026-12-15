@@ -344,7 +344,7 @@ test("supports minimal standard JSON, third-party webhook mapping, and failed-ev
   const directory = await mkdtemp(join(tmpdir(), "notify-mapping-e2e-"));
   const minimalToken = "pn_min001.1111111111111111111111111111111111111111111";
   const webhookToken = "pn_whk001.2222222222222222222222222222222222222222222";
-  let deliverOk = true;
+  let deliverMode: "ok" | "rate_limited" | "failed" = "ok";
   let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
 
   const config = parseNotifyConfig(
@@ -403,7 +403,8 @@ test("supports minimal standard JSON, third-party webhook mapping, and failed-ev
   try {
     runtime = await startRuntime(directory, config, {
       async send() {
-        if (!deliverOk) throw new Error("Synthetic transport failure");
+        if (deliverMode === "rate_limited") return { status: "rate_limited" };
+        if (deliverMode === "failed") throw new Error("Synthetic transport failure");
         return { status: "sent", notificationId: "ok" };
       },
     }, { portOverride: 0, maxFailedEventsPerCaller: 1, maxFailedEventsGlobal: 5 });
@@ -437,8 +438,27 @@ test("supports minimal standard JSON, third-party webhook mapping, and failed-ev
     assert.equal(badHook.status, 400);
     assert.equal(badHook.body.code, "invalid_mapping_input");
 
-    // Failed-event storage admission cap blocks new events when full, but allows explicit retry
-    deliverOk = false;
+    // One-shot submission (omitting eventKey) that hits Paseo 429 must NOT permanently occupy failed-event capacity
+    deliverMode = "rate_limited";
+    const failedOneShot = await post(webhookToken, {
+      heartbeat: { status: 0, msg: "timeout" },
+      monitor: { name: "API Gateway" },
+      msg: "Down",
+    });
+    assert.equal(failedOneShot.status, 429);
+    assert.equal(failedOneShot.body.code, "paseo_rate_limited");
+
+    deliverMode = "ok";
+    const recoveredOneShot = await post(webhookToken, {
+      heartbeat: { status: 1, msg: "ok" },
+      monitor: { name: "API Gateway" },
+      msg: "Recovered",
+    });
+    assert.equal(recoveredOneShot.status, 201);
+    assert.equal(recoveredOneShot.body.status, "accepted");
+
+    // Failed-event storage admission cap blocks new events when full (for explicit keys), while allowing explicit retry
+    deliverMode = "failed";
     const firstFailed = await post(minimalToken, { eventKey: "retry-1", title: "Outage 1", body: "Down" });
     assert.equal(firstFailed.status, 503);
     assert.equal(firstFailed.body.code, "delivery_failed");
@@ -448,7 +468,7 @@ test("supports minimal standard JSON, third-party webhook mapping, and failed-ev
     assert.equal(secondBlocked.body.code, "storage_capacity_reached");
 
     // Explicit retry of the existing failed event still succeeds once delivery recovers
-    deliverOk = true;
+    deliverMode = "ok";
     const retried = await post(minimalToken, { eventKey: "retry-1", title: "Outage 1", body: "Down" });
     assert.equal(retried.status, 201);
     assert.equal(retried.body.status, "accepted");
