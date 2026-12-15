@@ -2,9 +2,9 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Turn [Paseo](https://paseo.sh) into a notification hub for your own server: route alerts from local services, Docker containers, cron jobs, backup scripts, and third-party monitors straight to your paired Paseo mobile and desktop clients — **no extra push service, no public exposure, and no automatic Agent triggers**.
+Turn [Paseo](https://paseo.sh) into a notification hub for your own server: route alerts from local services, Docker containers, cron jobs, backup scripts, and internal webhooks straight to your paired Paseo mobile and desktop clients — **no extra push service, no public exposure, and no automatic Agent triggers**.
 
-Your scripts and monitoring tools submit JSON to a private HTTP endpoint (`127.0.0.1:6766` by default, or a configured private/LAN/Tailscale IP), Paseo delivers the alert, and the full event body and attachments stay on your host. When something needs investigation, tapping the notification can launch a new Agent conversation preloaded with the event context and optional operator-configured guidance (after a quick confirmation).
+Your scripts and services submit JSON to a private HTTP endpoint (`127.0.0.1:6766` by default, or a configured private/LAN/Tailscale IP), Paseo delivers the alert, and the full event body and attachments stay on your host. When something needs investigation, tapping the notification can launch a new Agent conversation preloaded with the event context and optional operator-configured guidance (after a quick confirmation).
 
 > [!NOTE]
 > Built for personal Paseo daemons. Paseo's notification API (`>= 0.20.3`) delivers alerts to paired clients on the daemon without per-user recipient targeting, and any client authorized on that daemon can read event details. Caller tokens isolate submitters on the HTTP API, not daemon recipients.
@@ -13,12 +13,12 @@ Your scripts and monitoring tools submit JSON to a private HTTP endpoint (`127.0
 
 ## Features
 
-- **Unified private HTTP single entry**: Submit events from `curl`, shell scripts, Docker containers, or internal monitors over HTTP (`127.0.0.1:6766` by default) with per-caller hashed keys (`pn_<keyId>.<secret>`), key rotation, least-privilege policies, connection/pre-auth throttling, and tiered body limits.
-- **Per-caller config files, defaults & declarative mapping**: Each caller lives in `$PASEO_HOME/paseo-notify/callers/<callerId>.json`. First-party scripts can send minimal JSON (`{ "title": "...", "body": "..." }`) with server-side defaults (`source`, `severity`, `sensitive`, `clickBehavior`, `conversation`, `prompt`), while third-party webhooks (Alertmanager, Grafana, Uptime Kuma, Gatus) map fields declaratively without hardcoded adapters.
-- **Rate limits, storage cap, and idempotency**: Delivery bursts allow 10 notifications overall and 3 per caller (`rateLimit.remaining` reports plugin quota only), independent from HTTP ingress limits. Limits return `429` and transport or storage-backlog failures return `503`. The plugin never queues or automatically retries; supply a stable `eventKey` to make retries idempotent.
-- **Per-notification tap behavior**: Choose `details` (default) to open the Notification Details screen, or `conversation` to prompt for confirmation before starting a Paseo Agent seeded with operator instructions and JSON-framed untrusted event data — reusing the same conversation across phone and desktop.
-- **Privacy-first storage & attachments**: Complete event bodies and up to 2 PNG, JPEG, or PDF attachments (4 MiB max each) stay on your server. Set `sensitive: true` (or enforce `policy.requireSensitive: true`) to send a generic push summary.
-- **Durable lifecycle & automatic retention**: Tracks `failed`, `accepted`, and `opened` states in SQLite across daemon restarts, and sweeps expired daemon-accepted events and unreferenced attachments automatically (default: 30 days).
+- **Unified private HTTP entry**: Submit events over HTTP (`127.0.0.1:6766` by default) with per-caller SHA-256 hashed keys (`pn_<keyId>.<secret>`), multi-key rotation, least-privilege policies, ingress throttling, and tiered body limits.
+- **Per-caller config, defaults & declarative JSON mapping**: Each caller lives in `$PASEO_HOME/paseo-notify/callers/<callerId>.json`. Send minimal JSON (`{ "title": "...", "body": "..." }`) with server-side defaults, or map non-standard webhook JSON declaratively without custom code.
+- **Rate limits & idempotent retries**: Separate HTTP ingress limits and notification delivery quotas, bounded storage backlog caps, and caller-scoped `eventKey` idempotency with no background retry queue.
+- **Confirmation-gated Agent conversations**: Open the Notification Details screen by default (`details`), or prompt for confirmation before starting a Paseo Agent (`conversation`) seeded with server-side instructions and JSON-framed event data — reusing the same conversation across phone and desktop.
+- **Privacy-first host storage & attachments**: Full event bodies and up to 2 PNG, JPEG, or PDF attachments (4 MiB max each) stay in an owner-only directory on your host. Use `sensitive: true` or `policy.requireSensitive: true` for generic push previews.
+- **Durable SQLite state & automatic retention**: Survives daemon restarts and automatically purges expired daemon-accepted events and unreferenced attachments (default: 30 days).
 
 ## Installation
 
@@ -75,6 +75,7 @@ Your scripts and monitoring tools submit JSON to a private HTTP endpoint (`127.0
    chmod 600 ~/.paseo/paseo-notify/config.json
 
    TOKEN="pn_backup01.$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+   # On macOS, replace `sha256sum` with `shasum -a 256`:
    TOKEN_HASH="sha256:$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
    cat > ~/.paseo/paseo-notify/callers/backup-job.json <<EOF
    {
@@ -123,44 +124,12 @@ Your scripts and monitoring tools submit JSON to a private HTTP endpoint (`127.0
 
    `source` defaults to `defaults.source` or the caller filename (`backup-job`). `eventKey` may also be omitted for one-shot notifications (the server generates a UUID, without retry idempotency).
 
-## Agent Conversations
-
-To let a notification open a confirmation-gated Agent conversation, configure `conversation` (and optional `conversationOverrides`) in `config.json`, enable `policy.conversation.enabled: true` (and optional `defaults.conversation` / `defaults.prompt`) in `callers/<callerId>.json`, and set `"clickBehavior": "conversation"` either in `defaults` or the request:
-
-```json
-{
-  "eventKey": "backup-alert-2026-12-15",
-  "title": "Backup volume at 94%",
-  "body": "/srv/ops/backups has 3.1 GB free. Nightly pg_dump could not complete.",
-  "severity": "critical",
-  "sensitive": true,
-  "clickBehavior": "conversation",
-  "conversation": { "project": "backups" }
-}
-```
-
-Tapping the notification asks for confirmation before creating an Agent; cancelling leaves the event details readable without starting a session. Once confirmed, tapping the notification again from either mobile or desktop reopens the same conversation.
-
-For full `config.json` and `callers/*.json` schemas, declarative webhook mapping examples (Alertmanager, Grafana, Uptime Kuma, Gatus), attachment encoding, retry semantics, and HTTP error codes, see the **[Configuration & API Reference](docs/api.md)**.
-
-## Privacy & Data Model
-
-- **Strict host-side storage**: All plugin state lives under an owner-only directory inside `$PASEO_HOME`:
-
-```text
-$PASEO_HOME/paseo-notify/     # mode 0700, daemon user only
-├── config.json               # mode 0600/0400 — listen address, retention, conversation targets
-├── callers/                  # mode 0700 — per-caller configs (<callerId>.json, mode 0600/0400)
-├── events.sqlite             # full event bodies, status timestamps, conversation IDs & snapshots
-└── attachments/              # mode 0700 — content-addressed (SHA-256) PNG/JPEG/PDF files
-```
-
-- **Push & model boundaries**: Non-sensitive notifications include `title` and up to the first 120 characters of `body` in push payloads (delivered via Paseo's push path, including Expo on mobile). Setting `sensitive: true` (or `policy.requireSensitive: true`) replaces them with `"Paseo Notify"` / `"Open Paseo to view this notification."`. Full details and attachments are fetched over authorized Paseo plugin RPC. Event data is never sent to a model provider until the user explicitly confirms starting a conversation.
-- **Attachment previews**: Images preview on all Paseo clients; PDFs preview on web/desktop (mobile displays a limitation notice).
-
 ## Documentation
 
-- [Configuration & API Reference](docs/api.md) — `config.json` & `callers/*.json` schemas, declarative webhook mappings, `POST`/`GET` endpoints, conversation allowlists, attachments, SSH/private-network submission, and error codes
+- [User Guide](docs/guide.md) — Agent conversations, declarative JSON mapping, SSH & private-network submission, key rotation, and migrating from `schemaVersion: 1`
+- [Examples](examples/README.md) — test-validated `config.json` and `callers/*.json` starter files
+- [Configuration & API Reference](docs/api.md) — complete schemas, `mapping` syntax, HTTP endpoints, attachment encoding, retry semantics, quota, and error codes
+- [Security Policy](SECURITY.md) — privacy & push/model boundaries, supported versions, and vulnerability reporting
 
 ## License
 

@@ -4,6 +4,8 @@
 
 本文档介绍 `paseo-notify`（`schemaVersion: 2`）的 `config.json` 与 `callers/<callerId>.json` 完整配置格式、调用方认证与权限策略、声明式字段映射、HTTP 接口、会话覆盖规则、附件校验与错误码。
 
+常见场景与运维流程（Agent 会话、SSH/私网接入、密钥轮换、`schemaVersion: 1` 迁移）见[使用指南](guide.zh-CN.md)；经测试校验的配置模板见 [`examples/`](../examples/README.zh-CN.md)。
+
 ## 配置目录结构（`schemaVersion: 2`）
 
 ```text
@@ -11,7 +13,7 @@ $PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
 ├── config.json                  # 权限 0600 或 0400 — 全局监听地址、保留期、会话目标
 ├── callers/                     # 权限 0700 — 每个调用方一个 <callerId>.json（权限 0600 或 0400）
 │   ├── backup-job.json
-│   └── alertmanager.json
+│   └── generic-webhook.json
 ├── events.sqlite
 └── attachments/                 # 权限 0700
 ```
@@ -31,6 +33,8 @@ $PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
 | `conversation` | `object` | 否 | `clickBehavior: "conversation"` 的默认 Agent 目标：`{ cwd, provider, modeId?, thinkingOptionId? }`。 |
 | `conversationOverrides` | `object` | 否 | 可选覆盖白名单：`projects`（别名 → 绝对目录）与 `models`（`<provider>/<model>` → `{ modeIds?, thinkingOptionIds? }`）。 |
 
+完整示例见 [`examples/config.conversation.json`](../examples/config.conversation.json)。
+
 ### 调用方配置 `callers/<callerId>.json`
 
 文件名主干 `<callerId>`（必须小写 `.json`、匹配 `^[a-zA-Z0-9._-]{1,128}$`、禁止大小写冲突和保留名）即不可变的调用方 ID。若 `callers/` 不存在或没有任何可用凭据（已启用且未吊销、未过期的密钥），插件不启动 HTTP 监听，但仍保留 Paseo 历史详情 RPC。
@@ -39,7 +43,7 @@ $PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
 | --- | --- | --- | --- |
 | `schemaVersion` | `2` | *（必填）* | 必须为整数 `2`。 |
 | `enabled` | `boolean` | `true` | 为 `false` 时拒绝认证请求，并禁止为该调用方的历史事件首次创建 Agent（已有会话仍可复用）。 |
-| `keys` | `KeyConfig[]` | *（必填）* | `0`–`5` 个密钥，用于无停机轮换：`{ id, tokenHash, expiresAt?, revokedAt? }`。`id` 与 `tokenHash` 在所有调用方文件中必须全局唯一。 |
+| `keys` | `KeyConfig[]` | *（必填）* | `0`–`5` 个密钥，用于无停机轮换：`{ id, tokenHash, expiresAt?, revokedAt? }`。`id`（`^[A-Za-z0-9_-]{4,32}$`）与 `tokenHash`（`^sha256:[0-9a-f]{64}$`）在所有调用方文件中必须全局唯一。 |
 | `policy.allowedSources` | `string[]` | `[callerId]` | 允许的 `source` 列表。未配置 `mapping.source` 时，必须包含 `defaults.source ?? callerId`。 |
 | `policy.allowAttachments` | `boolean` | `false` | 仅设为 `true` 时允许标准模式提交附件。 |
 | `policy.maxSeverity` | `string` | `"critical"` | 允许的最高严重级别（`info < warning < error < critical`）。 |
@@ -58,7 +62,10 @@ $PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
 ```bash
 TOKEN="pn_backup01.$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
+# macOS 下请将 `sha256sum` 替换为 `shasum -a 256`。
 ```
+
+经校验的调用方配置示例见 [`examples/callers/backup-job.json`](../examples/callers/backup-job.json) 与 [`examples/callers/backup-conversation.json`](../examples/callers/backup-conversation.json)。
 
 ### 声明式字段映射（`mapping`）
 
@@ -73,49 +80,7 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
   - `severity` *（可选）*：`{ path, valueMap?, default? }`。
   - `sensitive` *（可选）*：`{ path, valueMap?, default? }`。
 
-#### 第三方 Webhook 示例
-
-**Alertmanager（`callers/alertmanager.json`）**：
-```json
-{
-  "schemaVersion": 2,
-  "keys": [{ "id": "am0001", "tokenHash": "sha256:..." }],
-  "policy": { "requireSensitive": true },
-  "mapping": {
-    "title": {
-      "path": ["commonAnnotations.summary", "commonLabels.alertname", "alerts[0].annotations.summary"],
-      "truncate": true
-    },
-    "body": {
-      "path": ["commonAnnotations.description", "alerts[0].annotations.description", "status"],
-      "truncate": true
-    },
-    "severity": {
-      "path": "commonLabels.severity",
-      "valueMap": { "critical": "critical", "warning": "warning", "info": "info" },
-      "default": "warning"
-    }
-  }
-}
-```
-
-**Uptime Kuma（`callers/uptime-kuma.json`）**：
-```json
-{
-  "schemaVersion": 2,
-  "keys": [{ "id": "kuma01", "tokenHash": "sha256:..." }],
-  "policy": { "requireSensitive": true },
-  "mapping": {
-    "title": { "path": ["monitor.name", "msg"], "truncate": true },
-    "body": { "path": ["msg", "heartbeat.msg"], "truncate": true },
-    "severity": {
-      "path": "heartbeat.status",
-      "valueMap": { "0": "error", "1": "info", "2": "warning", "3": "info" },
-      "default": "warning"
-    }
-  }
-}
-```
+经校验的通用映射配置示例见 [`examples/callers/generic-webhook.json`](../examples/callers/generic-webhook.json)。
 
 修改 `config.json` 或 `callers/*.json` 后，执行 `paseo plugin reload paseo-notify` 生效。
 
@@ -135,18 +100,46 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 
 #### 标准请求体（未配置 `mapping` 的调用方）
 
+拒绝未知字段与重复 JSON 键。
+
 | 字段 | 类型 | 必填 | 约束与默认值 |
 | --- | --- | --- | --- |
 | `title` | `string` | 是 | 去首尾空白后 1–160 字符。 |
 | `body` | `string` | 是 | 去首尾空白后 1–32,768 字符。 |
-| `eventKey` | `string` | 否 | 1–128 字符，无控制字符。调用方级幂等键；省略时由服务端自动生成一次性 UUID（重试不幂等）。 |
-| `source` | `string` | 否 | 1–128 字符，默认取 `defaults.source ?? callerId`，须位于 `policy.allowedSources`。 |
+| `eventKey` | `string` | 否 | 去首尾空白后 1–128 字符，无控制字符。调用方级幂等键；省略时由服务端自动生成一次性 UUID（重试不幂等）。 |
+| `source` | `string` | 否 | 去首尾空白后 1–128 字符，无控制字符。默认取 `defaults.source ?? callerId`，须位于 `policy.allowedSources`。 |
 | `severity` | `string` | 否 | `info` / `warning` / `error` / `critical`，默认 `defaults.severity ?? "info"`，受 `policy.maxSeverity` 限制。 |
 | `occurredAt` | `string` | 否 | 带时区偏移的 ISO 8601 时间字符串，默认服务端接收时间。 |
 | `sensitive` | `boolean` | 否 | 默认 `defaults.sensitive ?? false`；启用 `policy.requireSensitive: true` 时强制升级为 `true`。 |
 | `clickBehavior` | `string` | 否 | `details` 或 `conversation`，默认 `defaults.clickBehavior ?? "details"`。 |
-| `conversation` | `object` | 否 | 仅当生效 `clickBehavior` 为 `conversation` 时可用，与 `defaults.conversation` 合并（切换 `provider` 时丢弃默认 provider 的 `modeId`/`thinkingOptionId`）。 |
+| `conversation` | `object` | 否 | 仅当生效 `clickBehavior` 为 `conversation` 时可用。可选键：`project`、`provider`、`modeId`、`thinkingOptionId`（与 `defaults.conversation` 合并；切换 `provider` 时丢弃默认 provider 的 `modeId`/`thinkingOptionId`）。 |
 | `attachments` | `array` | 否 | 需 `policy.allowAttachments: true`，最多 2 个 `{ name, mime, base64 }`（PNG/JPEG/PDF，解码后 ≤ 4 MiB）。 |
+
+#### 响应（`201 Created`）
+
+```json
+{
+  "id": "b7f8c3a0-4e1d-4d8c-9f2a-1c3e5a7b9d0f",
+  "status": "accepted",
+  "acceptedAt": "2026-12-15T01:30:00.123Z",
+  "openedAt": null,
+  "rateLimit": { "scope": "plugin", "remaining": 2 }
+}
+```
+
+### 附件编码
+
+具备 `policy.allowAttachments: true` 权限的标准调用方可在 `attachments` 中附带最多 2 个文件，单个解码后 ≤ 4 MiB，须使用严格标准 Base64（`[A-Za-z0-9+/]+={0,2}`，不含空白或换行）且文件魔数与 `image/png`、`image/jpeg` 或 `application/pdf` 一致：
+
+```bash
+B64="$(base64 -w 0 report.png)" # macOS：base64 -i report.png | tr -d '\n'
+```
+
+### 幂等与重试语义
+
+- **显式 `eventKey`**：同一调用方在事件处于 `failed` 状态时沿用原 `eventKey` 重试，会重新校验当前调用方策略并重投**原始已存事件**（若已开启 `policy.requireSensitive: true` 会单调升级为敏感推送）。事件已处于 `accepted` 或 `opened` 时再次提交直接返回原状态，不会重复发送。
+- **省略 `eventKey`（一次性）**：服务端每次生成新 UUID。收到 `503 delivery_failed` 后若不带 `eventKey` 重试，可能产生重复通知。
+- **无后台队列**：`paseo-notify` 不排队、不自动重试；调用方在收到 `429` / `503` 时应自行退避重试。
 
 ### 插件投递配额
 
@@ -177,21 +170,4 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 | `503` | `storage_capacity_reached` | 未接受（`failed`）积压达到上限（显式键事件：单调用方 200 / 全局 1,000；结果未知的一次性事件：在先回收过期一次性记录后，单调用方 50 / 全局 200）。已有显式键失败事件仍可显式重试。 |
 | `503` | `delivery_failed` | 与 Paseo daemon 通信发生传输异常（无法断言未送达，下游可能已接受但确认丢失）。显式键调用方可沿用原 `eventKey` 重试；省略 `eventKey` 重新提交可能产生重复推送。 |
 
-## 远程与跨机接入
-
-- **通过 SSH（默认本机回环）**：
-
-  ```bash
-  ssh dev-service 'curl -sS -K ~/.paseo/paseo-notify/mac-backup.curl \
-    -X POST http://127.0.0.1:6766/v1/notifications \
-    -H "Content-Type: application/json" \
-    -d @-' <<'EOF'
-  {
-    "eventKey": "mac-sync-2026-12-15",
-    "title": "Local archive finished",
-    "body": "Uploaded 420 MB in 18s."
-  }
-  EOF
-  ```
-
-- **Docker / Tailscale / 内网跨机**：将 `listen.host` 配置为具体私网接口 IP（如 Tailscale `100.x.y.z` 或 Docker 网桥 IP），并建议为第三方 Webhook 启用 `policy.requireSensitive: true`。普通未加密局域网上的明文 HTTP 可能暴露 Bearer Token 与正文，优先使用 Tailscale、WireGuard、SSH 转发或本机 TLS 反向代理。
+SSH、Docker 与私网跨机接入方式见[远程与跨机接入](guide.zh-CN.md#远程与跨机接入)。

@@ -12,7 +12,7 @@ Verify documentation against the source before changing code. Update the relevan
 
 ## Boundaries
 
-- Authorize local event submissions and restrict submitters to their own events.
+- Authorize HTTP event submissions and restrict submitters to their own events.
 - Keep full event content and attachments on the server by default. Authorize access through Paseo and use a generic push summary for sensitive events.
 - Start an Agent only after user confirmation and reuse the conversation associated with the event on subsequent opens.
 - Keep credentials, private event contents, and attachment data out of logs and test fixtures.

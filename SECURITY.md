@@ -19,12 +19,13 @@ Instead, report them privately via [GitHub Security Advisories](https://github.c
 - Reproduction steps or a minimal proof of concept using synthetic data.
 - Affected Paseo and `paseo-notify` versions.
 
-Please keep real bearer tokens, `config.json` files, private notification bodies, and personal attachments out of reports.
+Please keep real bearer tokens, `config.json` / `callers/*.json` files, private notification bodies, and personal attachments out of reports.
 
-## Security Model Notes
+## Security & Privacy Model
 
 `paseo-notify` is designed for personal Paseo daemons:
 
-- Local submission relies on an owner-only Unix socket (`0600`) inside an owner-only state directory (`0700`) and per-caller bearer tokens in `config.json` (`0600`).
-- Caller tokens isolate local submitters on the submission API, not Paseo daemon recipients. Any client authorized on the daemon can view event details over Paseo plugin RPC.
-- Non-sensitive notifications include `title` and up to the first 120 characters of `body` in push payloads. Set `"sensitive": true` to send a generic push summary instead.
+- **Private HTTP submission & host-only state**: Event submission uses a plaintext HTTP/1.1 listener bound strictly to a private IPv4 or IPv6 literal (`127.0.0.1:6766` by default; public and wildcard binds such as `0.0.0.0` or `::` are rejected). All plugin state (`config.json`, `callers/<callerId>.json`, `events.sqlite`, and `attachments/`) lives inside an owner-only state directory (`0700`). Config files require owner-only permissions (`0600` or `0400`) and store only `sha256:` hashes of structured caller tokens (`pn_<keyId>.<secret>`).
+- **Submitter vs. recipient isolation**: Caller tokens isolate submitters on the HTTP submission API, not Paseo daemon recipients. Any client authorized on the daemon can view event details and attachments over Paseo plugin RPC.
+- **Push & model boundaries**: Non-sensitive notifications include `title` and up to the first 120 characters of `body` in push payloads (delivered via Paseo's push path, including Expo on mobile). Setting `"sensitive": true` (or enforcing `policy.requireSensitive: true`) replaces them with `"Paseo Notify"` / `"Open Paseo to view this notification."`. Event data is never sent to a model provider until the user explicitly confirms starting a conversation.
+- **Attachment previews**: Images preview on all Paseo clients; PDFs preview on web/desktop (mobile displays a limitation notice).

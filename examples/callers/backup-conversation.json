@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 2,
+  "enabled": true,
+  "keys": [
+    {
+      "id": "backupc1",
+      "tokenHash": "sha256:0000000000000000000000000000000000000000000000000000000000000002"
+    }
+  ],
+  "policy": {
+    "allowedSources": ["backup-conversation"],
+    "allowAttachments": true,
+    "maxSeverity": "critical",
+    "requireSensitive": true,
+    "conversation": {
+      "enabled": true,
+      "allowedProjects": ["backups"],
+      "allowedModels": ["openai/gpt-5"],
+      "allowedModeIds": ["default"]
+    }
+  },
+  "defaults": {
+    "severity": "error",
+    "clickBehavior": "conversation",
+    "conversation": {
+      "project": "backups"
+    },
+    "prompt": "Inspect the latest backup logs before suggesting remediation."
+  }
+}
