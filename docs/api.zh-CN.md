@@ -48,7 +48,6 @@ $PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
 | `defaults.source` | `string` | `callerId` | 默认 `source`，必须位于 `policy.allowedSources` 中。 |
 | `defaults.severity` | `string` | `"info"` | 默认严重级别，不得超过 `policy.maxSeverity`。 |
 | `defaults.sensitive` | `boolean` | `false` | 默认敏感标记（非强制策略；强制隐私请使用 `policy.requireSensitive: true`）。 |
-| `defaults.tags` | `string[]` | `[]` | 默认标签，合并在事件标签前（去重后最多 16 个，单个 1–64 字符，无控制字符）。 |
 | `defaults.clickBehavior` | `string` | `"details"` | 默认 `"details"` 或 `"conversation"`（设为 `"conversation"` 需开启 `policy.conversation.enabled`）。 |
 | `defaults.conversation` | `object` | *（无）* | 默认会话目标 `{ project?, provider?, modeId?, thinkingOptionId? }`，在 `clickBehavior === "conversation"` 时合并（启动时校验策略）。 |
 | `defaults.prompt` | `string` | *（无）* | 服务端可信排查指引（1–4,096 字符，需开启 `policy.conversation.enabled`）。上报时做快照；若在首次创建 Agent 前被修改或移除，创建会 fail-closed 拒绝。永不接受请求体传入。 |
@@ -73,7 +72,6 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
   - `occurredAt` *（可选）*：`{ path }`（需为带时区偏移的 ISO 8601 时间字符串）。
   - `severity` *（可选）*：`{ path, valueMap?, default? }`。
   - `sensitive` *（可选）*：`{ path, valueMap?, default? }`。
-  - `tags` *（可选）*：`{ path }`（字符串或字符串数组）或 `{ path, format: "key-value", keys: string[] }`（必须显式指定 `keys` 白名单）。
 
 #### 第三方 Webhook 示例
 
@@ -83,7 +81,6 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
   "schemaVersion": 2,
   "keys": [{ "id": "am0001", "tokenHash": "sha256:..." }],
   "policy": { "requireSensitive": true },
-  "defaults": { "tags": ["alertmanager"] },
   "mapping": {
     "title": {
       "path": ["commonAnnotations.summary", "commonLabels.alertname", "alerts[0].annotations.summary"],
@@ -97,10 +94,7 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
       "path": "commonLabels.severity",
       "valueMap": { "critical": "critical", "warning": "warning", "info": "info" },
       "default": "warning"
-    },
-    "tags": [
-      { "path": "commonLabels", "format": "key-value", "keys": ["job", "severity"] }
-    ]
+    }
   }
 }
 ```
@@ -111,7 +105,6 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
   "schemaVersion": 2,
   "keys": [{ "id": "kuma01", "tokenHash": "sha256:..." }],
   "policy": { "requireSensitive": true },
-  "defaults": { "tags": ["uptime-kuma"] },
   "mapping": {
     "title": { "path": ["monitor.name", "msg"], "truncate": true },
     "body": { "path": ["msg", "heartbeat.msg"], "truncate": true },
@@ -151,7 +144,6 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 | `severity` | `string` | 否 | `info` / `warning` / `error` / `critical`，默认 `defaults.severity ?? "info"`，受 `policy.maxSeverity` 限制。 |
 | `occurredAt` | `string` | 否 | 带时区偏移的 ISO 8601 时间字符串，默认服务端接收时间。 |
 | `sensitive` | `boolean` | 否 | 默认 `defaults.sensitive ?? false`；启用 `policy.requireSensitive: true` 时强制升级为 `true`。 |
-| `tags` | `string[]` | 否 | 合并在 `defaults.tags` 之后去重，总计最多 16 个，单个 1–64 字符。 |
 | `clickBehavior` | `string` | 否 | `details` 或 `conversation`，默认 `defaults.clickBehavior ?? "details"`。 |
 | `conversation` | `object` | 否 | 仅当生效 `clickBehavior` 为 `conversation` 时可用，与 `defaults.conversation` 合并（切换 `provider` 时丢弃默认 provider 的 `modeId`/`thinkingOptionId`）。 |
 | `attachments` | `array` | 否 | 需 `policy.allowAttachments: true`，最多 2 个 `{ name, mime, base64 }`（PNG/JPEG/PDF，解码后 ≤ 4 MiB）。 |

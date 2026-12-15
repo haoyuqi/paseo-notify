@@ -4,7 +4,7 @@
 
 把 [Paseo](https://paseo.sh) 变成你自己的服务器通知中心：让本机服务、Docker 容器、定时任务、备份脚本与第三方监控告警直达已配对的手机和桌面客户端——**无需额外推送服务、默认不暴露公网、不自动触发 Agent**。
 
-脚本和监控服务向私网 HTTP 入口（默认 `127.0.0.1:6766`，可配置内网或 Tailscale 私网 IP）提交 JSON，Paseo 负责送达提醒，完整正文、标签和附件留在你的主机上。需要排查时，点开通知经确认即可启动带上下文和服务端排查指引的新 Agent 会话。
+脚本和监控服务向私网 HTTP 入口（默认 `127.0.0.1:6766`，可配置内网或 Tailscale 私网 IP）提交 JSON，Paseo 负责送达提醒，完整正文和附件留在你的主机上。需要排查时，点开通知经确认即可启动带上下文和服务端排查指引的新 Agent 会话。
 
 > [!NOTE]
 > 面向个人 Paseo daemon 设计。Paseo 的通知 API（`>= 0.20.3`）将提醒送达该 daemon 上已配对的客户端，不支持按接收人路由；同一 daemon 上已授权的客户端均可查看事件详情。调用方 Token 隔离的是 HTTP 上报方，而非 daemon 接收端。
@@ -14,9 +14,9 @@
 ## 特性
 
 - **统一私网 HTTP 单入口**：本机脚本、Docker 容器与内网监控服务统一通过 HTTP（默认 `127.0.0.1:6766`）上报，内置 `pn_<keyId>.<secret>` 哈希密钥认证、密钥轮换、最小权限策略、连接/预认证限流与分级请求体上限。
-- **独立调用方配置、默认值与声明式字段映射**：每个调用方使用独立的 `$PASEO_HOME/paseo-notify/callers/<callerId>.json`。自研脚本可提交极简 JSON（`{ "title": "...", "body": "..." }`）并自动应用服务端默认字段（`source`、`severity`、`sensitive`、`tags`、`clickBehavior`、`conversation`、`prompt`）；第三方监控（Alertmanager、Grafana、Uptime Kuma、Gatus）通过声明式字段映射接入，核心代码不硬编码适配器。
+- **独立调用方配置、默认值与声明式字段映射**：每个调用方使用独立的 `$PASEO_HOME/paseo-notify/callers/<callerId>.json`。自研脚本可提交极简 JSON（`{ "title": "...", "body": "..." }`）并自动应用服务端默认字段（`source`、`severity`、`sensitive`、`clickBehavior`、`conversation`、`prompt`）；第三方监控（Alertmanager、Grafana、Uptime Kuma、Gatus）通过声明式字段映射接入，核心代码不硬编码适配器。
 - **限流、积压保护与幂等重试**：插件投递限流为全局突发 10、单调用方突发 3（`rateLimit.remaining` 仅反映插件配额），与 HTTP 入口限流相互独立。触发限流返回 `429`，投递或未接受积压满返回 `503`。插件不排队、不自动重试；提供稳定 `eventKey` 可安全幂等重试。
-- **按通知选择点击行为**：默认 `details` 打开详情页（支持标签展示与附件预览）；设为 `conversation` 时需先确认再创建 Agent 会话，并将服务端预设排查指引与 JSON 封装的事件数据传入模型，后续在手机或桌面再次点开直接复用同一会话。
+- **按通知选择点击行为**：默认 `details` 打开详情页；设为 `conversation` 时需先确认再创建 Agent 会话，并将服务端预设排查指引与 JSON 封装的事件数据传入模型，后续在手机或桌面再次点开直接复用同一会话。
 - **隐私优先存储与附件**：完整正文和最多 2 个 PNG/JPEG/PDF 附件（单个 ≤ 4 MiB）保存在本机。设置 `sensitive: true`（或策略强制 `policy.requireSensitive: true`）后推送仅显示通用摘要。
 - **持久化状态与自动清理**：在 SQLite 中持久化 `failed` / `accepted` / `opened` 状态，重启后可恢复，并自动清理超过保留期（默认 30 天）的已接受事件与孤立附件。
 
@@ -83,8 +83,7 @@
        { "id": "backup01", "tokenHash": "${TOKEN_HASH}" }
      ],
      "defaults": {
-       "severity": "error",
-       "tags": ["backup", "prod"]
+       "severity": "error"
      }
    }
    EOF
@@ -152,11 +151,11 @@
 $PASEO_HOME/paseo-notify/     # 权限 0700，仅 daemon 用户可访问
 ├── config.json               # 权限 0600/0400 — 监听地址、保留期、会话目标配置
 ├── callers/                  # 权限 0700 — 各调用方独立配置（<callerId>.json，权限 0600/0400）
-├── events.sqlite             # 完整事件正文、标签、状态时间戳、会话 ID 与目标快照
+├── events.sqlite             # 完整事件正文、状态时间戳、会话 ID 与目标快照
 └── attachments/              # 权限 0700 — 按 SHA-256 寻址的 PNG/JPEG/PDF 文件
 ```
 
-- **推送与模型边界**：非敏感通知的推送载荷包含 `title` 和正文前 120 个字符（通过 Paseo 推送链路送达）。设置 `sensitive: true`（或 `policy.requireSensitive: true`）会替换为 `"Paseo Notify"` / `"Open Paseo to view this notification."`。完整详情、标签与附件均通过已鉴权的 Paseo 插件 RPC 获取。在用户明确确认前，事件内容不会发送给任何模型提供方。
+- **推送与模型边界**：非敏感通知的推送载荷包含 `title` 和正文前 120 个字符（通过 Paseo 推送链路送达）。设置 `sensitive: true`（或 `policy.requireSensitive: true`）会替换为 `"Paseo Notify"` / `"Open Paseo to view this notification."`。完整详情与附件均通过已鉴权的 Paseo 插件 RPC 获取。在用户明确确认前，事件内容不会发送给任何模型提供方。
 - **附件预览**：图片在所有 Paseo 客户端可预览；PDF 在 Web/桌面端可预览（移动端显示不支持提示）。
 
 ## 文档

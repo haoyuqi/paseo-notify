@@ -1,4 +1,4 @@
-Turn Paseo into a notification hub for your server: route alerts from local services, Docker containers, cron jobs, backup scripts, and third-party monitors straight to your paired Paseo devices, with full event details, tags, source, and timestamp on tap.
+Turn Paseo into a notification hub for your server: route alerts from local services, Docker containers, cron jobs, backup scripts, and third-party monitors straight to your paired Paseo devices, with full event details, source, and timestamp on tap.
 
 Notifications can also launch a new Agent conversation directly with the event context and optional operator-configured investigation guidance. After a quick confirmation, Paseo Notify shares the event data with the selected model provider and starts the session. Tapping the notification again from any paired device returns to the same conversation.
 

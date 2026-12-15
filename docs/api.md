@@ -48,7 +48,6 @@ The filename stem `<callerId>` (lowercase `.json` required; matches `^[a-zA-Z0-9
 | `defaults.source` | `string` | `callerId` | Default `source` when omitted by request or mapping. Must be in `policy.allowedSources`. |
 | `defaults.severity` | `string` | `"info"` | Default `severity`. Must not exceed `policy.maxSeverity`. |
 | `defaults.sensitive` | `boolean` | `false` | Default `sensitive` flag (not enforcement — use `policy.requireSensitive: true` to enforce). |
-| `defaults.tags` | `string[]` | `[]` | Default tags prepended before event tags (deduplicated, max 16 total, each 1–64 chars, no control chars). |
 | `defaults.clickBehavior` | `string` | `"details"` | Default `"details"` or `"conversation"` (`"conversation"` requires `policy.conversation.enabled: true`). |
 | `defaults.conversation` | `object` | *(none)* | Default `{ project?, provider?, modeId?, thinkingOptionId? }` merged when `clickBehavior === "conversation"` (requires `policy.conversation.enabled: true` and must pass policy validation at startup). |
 | `defaults.prompt` | `string` | *(none)* | Trusted server-side investigation guidance (1–4,096 chars, requires `policy.conversation.enabled: true`). Snapshotted at submission; if changed or removed before first Agent creation, creation fails closed. Never accepted from request payloads. |
@@ -73,7 +72,6 @@ When `mapping` is present in `callers/<callerId>.json`, incoming JSON objects ar
   - `occurredAt` *(optional)*: `{ path }` (must resolve to ISO 8601 datetime with timezone offset).
   - `severity` *(optional)*: `{ path, valueMap?, default? }`.
   - `sensitive` *(optional)*: `{ path, valueMap?, default? }`.
-  - `tags` *(optional)*: array of `{ path }` (string or `string[]`) or `{ path, format: "key-value", keys: string[] }` (explicit key allowlist required).
 
 #### Webhook Examples
 
@@ -83,7 +81,6 @@ When `mapping` is present in `callers/<callerId>.json`, incoming JSON objects ar
   "schemaVersion": 2,
   "keys": [{ "id": "am0001", "tokenHash": "sha256:..." }],
   "policy": { "requireSensitive": true },
-  "defaults": { "tags": ["alertmanager"] },
   "mapping": {
     "title": {
       "path": ["commonAnnotations.summary", "commonLabels.alertname", "alerts[0].annotations.summary"],
@@ -97,10 +94,7 @@ When `mapping` is present in `callers/<callerId>.json`, incoming JSON objects ar
       "path": "commonLabels.severity",
       "valueMap": { "critical": "critical", "warning": "warning", "info": "info" },
       "default": "warning"
-    },
-    "tags": [
-      { "path": "commonLabels", "format": "key-value", "keys": ["job", "severity"] }
-    ]
+    }
   }
 }
 ```
@@ -111,7 +105,6 @@ When `mapping` is present in `callers/<callerId>.json`, incoming JSON objects ar
   "schemaVersion": 2,
   "keys": [{ "id": "kuma01", "tokenHash": "sha256:..." }],
   "policy": { "requireSensitive": true },
-  "defaults": { "tags": ["uptime-kuma"] },
   "mapping": {
     "title": { "path": ["monitor.name", "msg"], "truncate": true },
     "body": { "path": ["msg", "heartbeat.msg"], "truncate": true },
@@ -153,7 +146,6 @@ Unknown keys and duplicate JSON keys are rejected.
 | `severity` | `string` | No | `"info"`, `"warning"`, `"error"`, or `"critical"`. Defaults to `defaults.severity ?? "info"`. Bounded by `policy.maxSeverity`. |
 | `occurredAt` | `string` | No | ISO 8601 datetime with timezone offset. Defaults to server receive time. |
 | `sensitive` | `boolean` | No | Defaults to `defaults.sensitive ?? false`; monotonically upgraded when `policy.requireSensitive: true`. |
-| `tags` | `string[]` | No | Merged after `defaults.tags`, deduplicated, max 16 total, each 1–64 chars, no control chars. |
 | `clickBehavior` | `string` | No | `"details"` or `"conversation"`. Defaults to `defaults.clickBehavior ?? "details"`. |
 | `conversation` | `object` | No | Only valid when effective `clickBehavior` is `"conversation"`. Optional keys: `project`, `provider`, `modeId`, `thinkingOptionId` (merged with `defaults.conversation`; changing `provider` drops default provider's `modeId`/`thinkingOptionId`). |
 | `attachments` | `array` | No | Requires `policy.allowAttachments: true`. Max 2 objects: `{ name, mime, base64 }` (`image/png`, `image/jpeg`, `application/pdf`, ≤ 4 MiB decoded). |
