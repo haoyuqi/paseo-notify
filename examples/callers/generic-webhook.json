@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 2,
+  "keys": [
+    {
+      "id": "webhook1",
+      "tokenHash": "sha256:0000000000000000000000000000000000000000000000000000000000000003"
+    }
+  ],
+  "policy": {
+    "requireSensitive": true
+  },
+  "mapping": {
+    "title": {
+      "path": ["alert.title", "title"],
+      "truncate": true
+    },
+    "body": {
+      "path": ["alert.message", "message"],
+      "truncate": true
+    },
+    "eventKey": {
+      "path": "alert.id"
+    },
+    "occurredAt": {
+      "path": "timestamp"
+    },
+    "severity": {
+      "path": "alert.level",
+      "valueMap": {
+        "critical": "critical",
+        "error": "error",
+        "warn": "warning",
+        "info": "info"
+      },
+      "default": "warning"
+    }
+  }
+}

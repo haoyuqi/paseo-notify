@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 2,
+  "keys": [
+    {
+      "id": "backup01",
+      "tokenHash": "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    }
+  ],
+  "defaults": {
+    "severity": "error"
+  }
+}

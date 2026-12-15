@@ -4,6 +4,8 @@
 
 This document covers the complete `config.json` and `callers/<callerId>.json` schemas (`schemaVersion: 2`), caller authentication and authorization policies, declarative field mappings, HTTP endpoints, conversation override rules, attachment validation, and error codes for `paseo-notify`.
 
+For walkthroughs (Agent conversations, SSH/private-network submission, key rotation, and migrating from `schemaVersion: 1`), see the [User Guide](guide.md). For validated starter files, see [`examples/`](../examples/README.md).
+
 ## Configuration Layout (`schemaVersion: 2`)
 
 ```text
@@ -11,7 +13,7 @@ $PASEO_HOME/paseo-notify/        # mode 0700, daemon user only
 ├── config.json                  # mode 0600 or 0400 — global listen, retention, conversation targets
 ├── callers/                     # mode 0700 — one <callerId>.json (mode 0600 or 0400) per caller
 │   ├── backup-job.json
-│   └── alertmanager.json
+│   └── generic-webhook.json
 ├── events.sqlite
 └── attachments/                 # mode 0700
 ```
@@ -30,6 +32,8 @@ $PASEO_HOME/paseo-notify/        # mode 0700, daemon user only
 | `retentionDays` | `number` | No | Integer `1`–`365` (default: `30`). Daemon-accepted events older than this window (by `acceptedAt`) and unreferenced attachments are purged on startup and hourly. Explicit-key `failed` records are kept for idempotent replay; one-shot (`eventKey` omitted) records that are definitively rate-limited are removed immediately, while unknown-outcome transport failures are retained with a 5-minute age threshold (swept on startup and hourly, excluding in-flight deliveries) and resubmitting without an `eventKey` may create a duplicate notification. |
 | `conversation` | `object` | No | Default Agent target when `clickBehavior` is `"conversation"`: `{ cwd, provider, modeId?, thinkingOptionId? }`. |
 | `conversationOverrides` | `object` | No | Optional allowlist for per-notification `conversation` overrides: `projects` (alias → absolute directory) and `models` (`<provider>/<model>` → `{ modeIds?, thinkingOptionIds? }`). |
+
+See [`examples/config.conversation.json`](../examples/config.conversation.json) for a validated example.
 
 ### Per-Caller `callers/<callerId>.json`
 
@@ -58,7 +62,10 @@ The filename stem `<callerId>` (lowercase `.json` required; matches `^[a-zA-Z0-9
 ```bash
 TOKEN="pn_backup01.$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
+# On macOS, replace `sha256sum` with `shasum -a 256`.
 ```
+
+See [`examples/callers/backup-job.json`](../examples/callers/backup-job.json) and [`examples/callers/backup-conversation.json`](../examples/callers/backup-conversation.json) for validated caller configurations.
 
 ### Declarative Field Mapping (`mapping`)
 
@@ -73,49 +80,7 @@ When `mapping` is present in `callers/<callerId>.json`, incoming JSON objects ar
   - `severity` *(optional)*: `{ path, valueMap?, default? }`.
   - `sensitive` *(optional)*: `{ path, valueMap?, default? }`.
 
-#### Webhook Examples
-
-**Alertmanager (`callers/alertmanager.json`)**:
-```json
-{
-  "schemaVersion": 2,
-  "keys": [{ "id": "am0001", "tokenHash": "sha256:..." }],
-  "policy": { "requireSensitive": true },
-  "mapping": {
-    "title": {
-      "path": ["commonAnnotations.summary", "commonLabels.alertname", "alerts[0].annotations.summary"],
-      "truncate": true
-    },
-    "body": {
-      "path": ["commonAnnotations.description", "alerts[0].annotations.description", "status"],
-      "truncate": true
-    },
-    "severity": {
-      "path": "commonLabels.severity",
-      "valueMap": { "critical": "critical", "warning": "warning", "info": "info" },
-      "default": "warning"
-    }
-  }
-}
-```
-
-**Uptime Kuma (`callers/uptime-kuma.json`)**:
-```json
-{
-  "schemaVersion": 2,
-  "keys": [{ "id": "kuma01", "tokenHash": "sha256:..." }],
-  "policy": { "requireSensitive": true },
-  "mapping": {
-    "title": { "path": ["monitor.name", "msg"], "truncate": true },
-    "body": { "path": ["msg", "heartbeat.msg"], "truncate": true },
-    "severity": {
-      "path": "heartbeat.status",
-      "valueMap": { "0": "error", "1": "info", "2": "warning", "3": "info" },
-      "default": "warning"
-    }
-  }
-}
-```
+See [`examples/callers/generic-webhook.json`](../examples/callers/generic-webhook.json) for a validated mapping configuration.
 
 After editing `config.json` or `callers/*.json`, reload with `paseo plugin reload paseo-notify`.
 
@@ -162,6 +127,20 @@ Unknown keys and duplicate JSON keys are rejected.
 }
 ```
 
+### Attachments
+
+Standard callers with `policy.allowAttachments: true` may include up to 2 items in `attachments`, each decoded to ≤ 4 MiB with strict standard Base64 (`[A-Za-z0-9+/]+={0,2}`, no whitespace or newlines) and matching magic bytes for `image/png`, `image/jpeg`, or `application/pdf`.
+
+```bash
+B64="$(base64 -w 0 report.png)" # On macOS: base64 -i report.png | tr -d '\n'
+```
+
+### Idempotency & Retries
+
+- **Explicit `eventKey`**: Re-submitting the same `eventKey` from the same caller while the event is `failed` retries delivery of the **original stored event** (re-checked against current caller policy; `sensitive` is monotonically upgraded if `policy.requireSensitive: true` was enabled). Re-submitting after `accepted` or `opened` returns the existing status without sending again.
+- **Omitted `eventKey` (one-shot)**: The server generates a fresh UUID per request. Retrying a `503 delivery_failed` without an `eventKey` may create a duplicate notification.
+- **No background queue**: `paseo-notify` never queues or auto-retries; callers should implement backoff on `429` / `503`.
+
 ### Plugin notification quota
 
 Delivery quota (`rateLimit: { scope: "plugin", remaining }`) is separate from HTTP ingress limits. The plugin holds 10 tokens (refill 1 / 6s) and each caller holds 3 tokens (refill 1 / 12s). Returned on successful `POST`/`GET` and delivery `429`/`503` responses (omitted on pre-auth `ingress_rate_limited`).
@@ -191,21 +170,4 @@ Look up a notification owned by the authenticated caller. Returns `200 OK` with 
 | `503` | `storage_capacity_reached` | Unaccepted (`failed`) event backlog cap reached (`200`/caller or `1,000` global for explicit-key events; separate `50`/caller or `200` global cap for unknown-outcome one-shot events after reclaiming expired one-shot rows). Existing explicit-key failed events can still be retried. |
 | `503` | `delivery_failed` | Transport failure talking to the Paseo daemon (delivery confirmation may have been lost after downstream acceptance). Explicit-key callers can retry with the same `eventKey`; resubmitting without an `eventKey` may send a duplicate notification. |
 
-## Remote & Cross-Host Submission
-
-- **Over SSH (loopback default)**:
-
-  ```bash
-  ssh dev-service 'curl -sS -K ~/.paseo/paseo-notify/mac-backup.curl \
-    -X POST http://127.0.0.1:6766/v1/notifications \
-    -H "Content-Type: application/json" \
-    -d @-' <<'EOF'
-  {
-    "eventKey": "mac-sync-2026-12-15",
-    "title": "Local archive finished",
-    "body": "Uploaded 420 MB in 18s."
-  }
-  EOF
-  ```
-
-- **Over Docker / Tailscale / Private Network**: Configure `listen.host` to the specific private interface IP (e.g. `100.x.y.z` on Tailscale or a Docker bridge IP) and keep `policy.requireSensitive: true` for third-party webhooks. Plaintext HTTP over an unencrypted LAN can expose bearer tokens and payloads to network peers; prefer Tailscale, WireGuard, SSH forwarding, or a local TLS reverse proxy.
+For SSH, Docker, and private-network submission patterns, see [Remote & Cross-Host Submission](guide.md#remote--cross-host-submission).
