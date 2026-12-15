@@ -180,6 +180,12 @@ export function authorizeConversationStart(
   const caller = Object.hasOwn(config.callers, event.ownerId) ? config.callers[event.ownerId] : undefined;
   if (!caller || caller.enabled === false) return undefined;
 
+  // Fail closed if a snapshotted operator prompt was changed or revoked after submission.
+  if (event.conversationPrompt !== null) {
+    const currentPrompt = caller.defaults?.prompt ?? null;
+    if (currentPrompt !== event.conversationPrompt) return undefined;
+  }
+
   const policy = resolveCallerPolicy(event.ownerId, caller.policy);
   if (!authorizeResolvedConversationTarget(config, policy, snapshot).ok) return undefined;
 

@@ -1,18 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { NotifyConfig } from "../server/config.ts";
+import { parseNotifyConfig } from "../server/config.ts";
 import { resolveConversation } from "../server/conversations.ts";
 import { eventInputSchema } from "../server/event-input.ts";
 
-const config: NotifyConfig = {
-  schemaVersion: 1,
-  callers: {},
+const config = parseNotifyConfig({
+  schemaVersion: 2,
   conversation: { cwd: "/default", provider: "codex/default", modeId: "standard", thinkingOptionId: "medium" },
   conversationOverrides: {
     projects: { reports: "/reports" },
     models: { "codex/alternate": { modeIds: ["read-only"], thinkingOptionIds: ["low"] } },
   },
-};
+});
 
 test("uses host defaults when a submission omits conversation overrides", () => {
   assert.deepEqual(resolveConversation(config, {}), config.conversation);
@@ -32,7 +31,7 @@ test("rejects unapproved projects, providers and provider-specific options", () 
     { modeId: "unrestricted" }, { thinkingOptionId: "low" },
     { provider: "codex/alternate", modeId: "standard" },
   ]) assert.equal(resolveConversation(config, request), undefined);
-  assert.equal(resolveConversation({ schemaVersion: 1, callers: {} }, {}), undefined);
+  assert.equal(resolveConversation(parseNotifyConfig({ schemaVersion: 2 }), {}), undefined);
 });
 
 test("accepts a project alias but rejects raw cwd in the public API", () => {

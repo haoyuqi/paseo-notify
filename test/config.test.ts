@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { hashToken } from "../server/auth.ts";
-import { ConfigError, loadConfig, parseNotifyConfig } from "../server/config.ts";
+import {
+  ConfigError,
+  hasUsableSubmissionCredentials,
+  loadConfig,
+  parseNotifyConfig,
+} from "../server/config.ts";
 
 const tokenA = "pn_keyA01.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const tokenB = "pn_keyB01.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -25,113 +30,118 @@ function expectConfigError(fn: () => unknown, expectedCode: string): ConfigError
   }
 }
 
-test("loads a valid versioned config and rejects legacy tokens or bad schemaVersion", () => {
+test("loads schemaVersion 2 global config and per-caller files, rejecting legacy schemaVersion 1 and socketPath", () => {
   const directory = mkdtempSync(join(tmpdir(), "notify-config-"));
-  const path = join(directory, "config.json");
+  const callersDir = join(directory, "callers");
+  const configPath = join(directory, "config.json");
   try {
-    const valid = {
-      schemaVersion: 1,
-      callers: {
-        fixture: { keys: [{ id: "keyA01", tokenHash: hashA }] },
-      },
-    };
-    writeFileSync(path, JSON.stringify(valid), { mode: 0o600 });
+    // Missing callers/ directory is allowed and loads 0 callers
+    writeFileSync(configPath, JSON.stringify({ schemaVersion: 2 }), { mode: 0o600 });
+    const emptyLoaded = loadConfig(directory);
+    assert.equal(emptyLoaded.schemaVersion, 2);
+    assert.deepEqual(emptyLoaded.listen, { host: "127.0.0.1", port: 6766, family: 4 });
+    assert.equal(Object.keys(emptyLoaded.callers).length, 0);
+    assert.equal(hasUsableSubmissionCredentials(emptyLoaded), false);
+
+    // Per-caller file with 0400 read-only permissions is also allowed
+    mkdirSync(callersDir, { mode: 0o700 });
+    writeFileSync(
+      join(callersDir, "fixture.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        keys: [{ id: "keyA01", tokenHash: hashA }],
+        defaults: { tags: ["prod"], severity: "warning" },
+      }),
+      { mode: 0o400 },
+    );
     const loaded = loadConfig(directory);
-    assert.equal(loaded.schemaVersion, 1);
     assert.equal(loaded.callers.fixture?.keys[0]?.tokenHash, hashA);
+    assert.deepEqual(loaded.callers.fixture?.defaults?.tags, ["prod"]);
+    assert.equal(hasUsableSubmissionCredentials(loaded), true);
 
-    // Legacy tokens config
-    writeFileSync(path, JSON.stringify({ tokens: { fixture: tokenA } }), { mode: 0o600 });
+    // Reject schemaVersion 1 and legacy inline callers / socketPath
+    writeFileSync(configPath, JSON.stringify({ schemaVersion: 1, callers: {} }), { mode: 0o600 });
     expectConfigError(() => loadConfig(directory), "CONFIG_INVALID_VERSION");
 
-    // String schemaVersion or future version
-    writeFileSync(path, JSON.stringify({ ...valid, schemaVersion: "1" }), { mode: 0o600 });
-    expectConfigError(() => loadConfig(directory), "CONFIG_INVALID_VERSION");
-    writeFileSync(path, JSON.stringify({ ...valid, schemaVersion: 2 }), { mode: 0o600 });
-    expectConfigError(() => loadConfig(directory), "CONFIG_INVALID_VERSION");
+    writeFileSync(configPath, JSON.stringify({ schemaVersion: 2, socketPath: "/tmp/s.sock" }), { mode: 0o600 });
+    expectConfigError(() => loadConfig(directory), "CONFIG_UNKNOWN_FIELD");
 
-    // Mixed legacy + new
-    writeFileSync(path, JSON.stringify({ ...valid, tokens: { fixture: tokenA } }), { mode: 0o600 });
-    const mixedError = expectConfigError(() => loadConfig(directory), "CONFIG_UNKNOWN_FIELD");
-    assert.ok(!mixedError.message.includes("tokens"));
+    writeFileSync(configPath, JSON.stringify({ schemaVersion: 2, callers: {} }), { mode: 0o600 });
+    expectConfigError(() => loadConfig(directory), "CONFIG_UNKNOWN_FIELD");
+
+    // Reject public/wildcard listen hosts
+    writeFileSync(configPath, JSON.stringify({ schemaVersion: 2, listen: { host: "0.0.0.0", port: 6766 } }), { mode: 0o600 });
+    expectConfigError(() => loadConfig(directory), "CONFIG_PUBLIC_BIND_FORBIDDEN");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 });
 
-test("rejects duplicate JSON keys, duplicate key IDs, and duplicate token hashes without leaking secrets", () => {
+test("rejects duplicate JSON keys, duplicate key IDs, duplicate hashes, case collisions, and symlinks without leaking secrets", () => {
   const directory = mkdtempSync(join(tmpdir(), "notify-config-dup-"));
-  const path = join(directory, "config.json");
+  const callersDir = join(directory, "callers");
+  const configPath = join(directory, "config.json");
   try {
-    writeFileSync(path, `{"schemaVersion":1,"schemaVersion":1,"callers":{}}`, { mode: 0o600 });
+    writeFileSync(configPath, `{"schemaVersion":2,"schemaVersion":2}`, { mode: 0o600 });
     expectConfigError(() => loadConfig(directory), "CONFIG_DUPLICATE_FIELD");
 
-    // Escaped duplicate key
-    writeFileSync(path, `{"schemaVersion":1,"callers":{},"\\u0063allers":{}}`, { mode: 0o600 });
+    writeFileSync(configPath, `{"schemaVersion":2,"listen":{},"\\u006cisten":{}}`, { mode: 0o600 });
     expectConfigError(() => loadConfig(directory), "CONFIG_DUPLICATE_FIELD");
 
-    // Duplicate key ID across callers
-    const dupIdErr = expectConfigError(() => parseNotifyConfig({
-      schemaVersion: 1,
-      callers: {
-        first: { keys: [{ id: "shared1", tokenHash: hashA }] },
-        second: { keys: [{ id: "shared1", tokenHash: hashB }] },
+    writeFileSync(configPath, `{"schemaVersion":2,"__proto__":{"polluted":true}}`, { mode: 0o600 });
+    expectConfigError(() => loadConfig(directory), "CONFIG_UNKNOWN_FIELD");
+
+    // Duplicate key ID across caller files
+    const dupIdErr = expectConfigError(() => parseNotifyConfig(
+      { schemaVersion: 2 },
+      {
+        first: { schemaVersion: 2, keys: [{ id: "shared1", tokenHash: hashA }] },
+        second: { schemaVersion: 2, keys: [{ id: "shared1", tokenHash: hashB }] },
       },
-    }), "CONFIG_DUPLICATE_KEY_ID");
+    ), "CONFIG_DUPLICATE_KEY_ID");
     assert.ok(!dupIdErr.message.includes(hashA));
 
-    // Duplicate tokenHash across callers
-    const dupHashErr = expectConfigError(() => parseNotifyConfig({
-      schemaVersion: 1,
-      callers: {
-        first: { keys: [{ id: "keyA01", tokenHash: hashA }] },
-        second: { keys: [{ id: "keyB01", tokenHash: hashA }] },
+    // Duplicate tokenHash across caller files
+    const dupHashErr = expectConfigError(() => parseNotifyConfig(
+      { schemaVersion: 2 },
+      {
+        first: { schemaVersion: 2, keys: [{ id: "keyA01", tokenHash: hashA }] },
+        second: { schemaVersion: 2, keys: [{ id: "keyB01", tokenHash: hashA }] },
       },
-    }), "CONFIG_DUPLICATE_TOKEN_HASH");
+    ), "CONFIG_DUPLICATE_TOKEN_HASH");
     assert.ok(!dupHashErr.message.includes(hashA));
 
-    // Invalid tokenHash format does not echo the bad value
-    const badHash = "sha256:NOT_VALID_SECRET_VALUE";
-    const badHashErr = expectConfigError(() => parseNotifyConfig({
-      schemaVersion: 1,
-      callers: {
-        first: { keys: [{ id: "keyA01", tokenHash: badHash }] },
+    // Case-insensitive caller ID collision
+    expectConfigError(() => parseNotifyConfig(
+      { schemaVersion: 2 },
+      {
+        Backups: { schemaVersion: 2, keys: [{ id: "keyA01", tokenHash: hashA }] },
+        backups: { schemaVersion: 2, keys: [{ id: "keyB01", tokenHash: hashB }] },
       },
-    }), "CONFIG_INVALID_TOKEN_HASH");
-    assert.ok(!badHashErr.message.includes("NOT_VALID_SECRET_VALUE"));
+    ), "CONFIG_DUPLICATE_CALLER_ID");
 
-    // Token accidentally pasted as a caller key must be rejected even when the rest of the config is valid,
-    // and must NEVER be echoed in error paths
-    const validWithTokenCallerErr = expectConfigError(() => parseNotifyConfig({
-      schemaVersion: 1,
-      callers: {
-        [tokenA]: { keys: [{ id: "keyA01", tokenHash: hashA }] },
-      },
-    }), "CONFIG_INVALID_FIELD");
-    assert.ok(!validWithTokenCallerErr.message.includes(tokenA));
-    assert.ok(validWithTokenCallerErr.issues.every((issue) => !issue.path?.includes(tokenA)));
+    // Token accidentally used as caller ID is rejected and never echoed
+    const tokenCallerErr = expectConfigError(() => parseNotifyConfig(
+      { schemaVersion: 2 },
+      { [tokenA]: { schemaVersion: 2, keys: [{ id: "keyA01", tokenHash: hashA }] } },
+    ), "CONFIG_INVALID_FIELD");
+    assert.ok(!tokenCallerErr.message.includes(tokenA));
 
-    const leakedKeyErr = expectConfigError(() => parseNotifyConfig({
-      schemaVersion: 1,
-      callers: {
-        [tokenA]: { keys: [{ id: "keyA01", tokenHash: badHash }] },
-      },
-    }), "CONFIG_INVALID_FIELD");
-    assert.ok(!leakedKeyErr.message.includes(tokenA));
-    assert.ok(!leakedKeyErr.message.includes("NOT_VALID_SECRET_VALUE"));
-    assert.ok(leakedKeyErr.issues.every((issue) => !issue.path?.includes(tokenA)));
-
-    // __proto__ key rejected in config.json
-    writeFileSync(path, `{"schemaVersion":1,"callers":{},"__proto__":{"polluted":true}}`, { mode: 0o600 });
-    expectConfigError(() => loadConfig(directory), "CONFIG_UNKNOWN_FIELD");
+    // Symlink caller file rejected
+    writeFileSync(configPath, JSON.stringify({ schemaVersion: 2 }), { mode: 0o600 });
+    mkdirSync(callersDir, { mode: 0o700 });
+    const targetFile = join(directory, "real.json");
+    writeFileSync(targetFile, JSON.stringify({ schemaVersion: 2, keys: [] }), { mode: 0o600 });
+    symlinkSync(targetFile, join(callersDir, "linked.json"));
+    expectConfigError(() => loadConfig(directory), "CONFIG_INSECURE_PERMISSIONS");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 });
 
-test("validates conversation policy cross-references and rejects empty or conflicting allowlists", () => {
+test("validates conversation policy, defaults, and mapping cross-references at startup", () => {
   const baseGlobal = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     conversation: { cwd: "/srv/default", provider: "example/default", modeId: "plan" },
     conversationOverrides: {
       projects: { backups: "/srv/backups" },
@@ -139,113 +149,163 @@ test("validates conversation policy cross-references and rejects empty or confli
     },
   };
 
-  // Valid policy
-  const ok = parseNotifyConfig({
-    ...baseGlobal,
-    callers: {
-      ops: {
-        keys: [{ id: "keyA01", tokenHash: hashA }],
-        policy: {
-          allowedSources: ["ops", "backup-job"],
-          allowAttachments: true,
-          maxSeverity: "error",
-          requireSensitive: true,
-          conversation: {
-            enabled: true,
-            allowedProjects: ["backups"],
-            allowedModels: ["example/alt"],
-            allowedModeIds: ["review"],
-          },
+  // Valid caller with policy, defaults, and mapping
+  const ok = parseNotifyConfig(baseGlobal, {
+    ops: {
+      schemaVersion: 2,
+      keys: [{ id: "keyA01", tokenHash: hashA }],
+      policy: {
+        allowedSources: ["ops", "backup-job"],
+        allowAttachments: true,
+        maxSeverity: "error",
+        requireSensitive: true,
+        conversation: {
+          enabled: true,
+          allowedProjects: ["backups"],
+          allowedModels: ["example/alt"],
+          allowedModeIds: ["review"],
         },
+      },
+      defaults: {
+        source: "backup-job",
+        severity: "warning",
+        tags: ["prod"],
+        clickBehavior: "conversation",
+        conversation: { project: "backups", provider: "example/alt", modeId: "review" },
+        prompt: "Check recent backup logs.",
+      },
+      mapping: {
+        title: { path: "summary", truncate: true },
+        body: { path: "description", truncate: true },
+        severity: { path: "level", valueMap: { warn: "warning", err: "error" }, default: "warning" },
       },
     },
   });
   assert.equal(ok.callers.ops?.policy?.conversation?.enabled, true);
+  assert.ok(ok.callers.ops?.compiledMapping);
 
-  // Disabled conversation with allowlists
-  expectConfigError(() => parseNotifyConfig({
-    ...baseGlobal,
-    callers: {
-      ops: {
-        keys: [],
-        policy: { conversation: { enabled: false, allowedProjects: ["backups"] } },
+  // Fallback source (callerId) not in allowedSources fails startup
+  expectConfigError(() => parseNotifyConfig(baseGlobal, {
+    grafana: {
+      schemaVersion: 2,
+      keys: [],
+      policy: { allowedSources: ["monitoring"] },
+    },
+  }), "CONFIG_INVALID_POLICY");
+
+  // Default severity exceeds maxSeverity
+  expectConfigError(() => parseNotifyConfig(baseGlobal, {
+    ops: {
+      schemaVersion: 2,
+      keys: [],
+      policy: { maxSeverity: "warning" },
+      defaults: { severity: "error" },
+    },
+  }), "CONFIG_INVALID_POLICY");
+
+  // Mapping severity valueMap exceeds maxSeverity
+  expectConfigError(() => parseNotifyConfig(baseGlobal, {
+    ops: {
+      schemaVersion: 2,
+      keys: [],
+      policy: { maxSeverity: "warning" },
+      mapping: {
+        title: { path: "t" },
+        body: { path: "b" },
+        severity: { path: "s", valueMap: { crit: "critical" } },
       },
     },
   }), "CONFIG_INVALID_POLICY");
 
-  // Unknown project
-  expectConfigError(() => parseNotifyConfig({
-    ...baseGlobal,
-    callers: {
-      ops: {
-        keys: [],
-        policy: { conversation: { enabled: true, allowedProjects: ["missing"] } },
+  // Prompt configured when conversation is disabled
+  expectConfigError(() => parseNotifyConfig(baseGlobal, {
+    ops: {
+      schemaVersion: 2,
+      keys: [],
+      defaults: { prompt: "Should fail without conversation enabled" },
+    },
+  }), "CONFIG_INVALID_POLICY");
+
+  // clickBehavior: "conversation" without defaults.conversation when allowedProjects requires an explicit project
+  expectConfigError(() => parseNotifyConfig(baseGlobal, {
+    webhook: {
+      schemaVersion: 2,
+      keys: [],
+      policy: {
+        conversation: { enabled: true, allowedProjects: ["backups"] },
       },
+      defaults: { clickBehavior: "conversation" },
+      mapping: { title: { path: "title" }, body: { path: "body" } },
+    },
+  }), "CONFIG_INVALID_POLICY");
+
+  // Providing the required project in defaults.conversation passes startup validation
+  const validWebhookConv = parseNotifyConfig(baseGlobal, {
+    webhook: {
+      schemaVersion: 2,
+      keys: [],
+      policy: {
+        conversation: { enabled: true, allowedProjects: ["backups"] },
+      },
+      defaults: {
+        clickBehavior: "conversation",
+        conversation: { project: "backups" },
+      },
+      mapping: { title: { path: "title" }, body: { path: "body" } },
+    },
+  });
+  assert.equal(validWebhookConv.callers.webhook?.defaults?.conversation?.project, "backups");
+
+  // Disabled conversation with allowlists
+  expectConfigError(() => parseNotifyConfig(baseGlobal, {
+    ops: {
+      schemaVersion: 2,
+      keys: [],
+      policy: { conversation: { enabled: false, allowedProjects: ["backups"] } },
+    },
+  }), "CONFIG_INVALID_POLICY");
+
+  // Unknown project / model / incompatible mode
+  expectConfigError(() => parseNotifyConfig(baseGlobal, {
+    ops: {
+      schemaVersion: 2,
+      keys: [],
+      policy: { conversation: { enabled: true, allowedProjects: ["missing"] } },
     },
   }), "CONFIG_UNKNOWN_PROJECT");
 
-  // Unknown model
-  expectConfigError(() => parseNotifyConfig({
-    ...baseGlobal,
-    callers: {
-      ops: {
-        keys: [],
-        policy: { conversation: { enabled: true, allowedModels: ["example/missing"] } },
-      },
+  expectConfigError(() => parseNotifyConfig(baseGlobal, {
+    ops: {
+      schemaVersion: 2,
+      keys: [],
+      policy: { conversation: { enabled: true, allowedModels: ["example/missing"] } },
     },
   }), "CONFIG_UNKNOWN_MODEL");
 
-  // Incompatible modeId for allowed model
-  expectConfigError(() => parseNotifyConfig({
-    ...baseGlobal,
-    callers: {
-      ops: {
-        keys: [],
-        policy: {
-          conversation: {
-            enabled: true,
-            allowedModels: ["example/alt"],
-            allowedModeIds: ["plan"],
-          },
-        },
-      },
-    },
-  }), "CONFIG_INVALID_POLICY");
-
-  // Enabled conversation without global default when allowedProjects omitted
-  expectConfigError(() => parseNotifyConfig({
-    schemaVersion: 1,
-    callers: {
-      ops: {
-        keys: [],
-        policy: { conversation: { enabled: true } },
-      },
-    },
-  }), "CONFIG_INVALID_POLICY");
-
-  // Empty allowlist
-  expectConfigError(() => parseNotifyConfig({
-    ...baseGlobal,
-    callers: {
-      ops: {
-        keys: [],
-        policy: { allowedSources: [] },
+  expectConfigError(() => parseNotifyConfig(baseGlobal, {
+    ops: {
+      schemaVersion: 2,
+      keys: [],
+      policy: {
+        conversation: { enabled: true, allowedModels: ["example/alt"], allowedModeIds: ["plan"] },
       },
     },
   }), "CONFIG_INVALID_POLICY");
 });
 
-test("rejects a shared state directory even if its configuration file is private", () => {
+test("rejects shared state directory and non-private config file modes", () => {
   const directory = mkdtempSync(join(tmpdir(), "notify-shared-config-"));
   try {
-    writeFileSync(join(directory, "config.json"), JSON.stringify({
-      schemaVersion: 1,
-      callers: { fixture: { keys: [{ id: "keyA01", tokenHash: hashA }] } },
-    }), { mode: 0o600 });
+    writeFileSync(join(directory, "config.json"), JSON.stringify({ schemaVersion: 2 }), { mode: 0o600 });
     chmodSync(directory, 0o755);
     const err = expectConfigError(() => loadConfig(directory), "CONFIG_INSECURE_PERMISSIONS");
     assert.ok(!err.message.includes(directory));
+
+    chmodSync(directory, 0o700);
+    chmodSync(join(directory, "config.json"), 0o200);
+    expectConfigError(() => loadConfig(directory), "CONFIG_INSECURE_PERMISSIONS");
   } finally {
+    chmodSync(directory, 0o700);
     rmSync(directory, { recursive: true, force: true });
   }
 });

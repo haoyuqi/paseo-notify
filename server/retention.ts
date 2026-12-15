@@ -2,15 +2,20 @@ import { readdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { EventStore } from "./event-store.ts";
 
+export const ONE_SHOT_FAILED_RETENTION_MS = 5 * 60_000;
+
 export function sweepRetention(
-  store: Pick<EventStore, "purgeExpired" | "attachmentHashes">,
+  store: Pick<EventStore, "purgeExpired" | "attachmentHashes"> & Partial<Pick<EventStore, "purgeFailedOneShot">>,
   attachmentDirectory: string,
   days: number,
   now = new Date(),
+  inFlightEventIds?: ReadonlySet<string>,
 ): void {
   if (!Number.isInteger(days) || days < 1 || days > 365) throw new RangeError("Invalid retention period");
   const cutoff = new Date(now.getTime() - days * 86_400_000);
-  store.purgeExpired(cutoff.toISOString());
+  store.purgeExpired(cutoff.toISOString(), inFlightEventIds);
+  const oneShotCutoff = new Date(now.getTime() - ONE_SHOT_FAILED_RETENTION_MS);
+  store.purgeFailedOneShot?.(oneShotCutoff.toISOString(), inFlightEventIds);
   const referenced = store.attachmentHashes();
 
   for (const entry of readdirSync(attachmentDirectory, { withFileTypes: true })) {

@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { PluginNotifications } from "@getpaseo/plugin/server";
 import { hashToken } from "../server/auth.ts";
-import type { NotifyConfig } from "../server/config.ts";
+import { parseNotifyConfig, type NotifyConfig } from "../server/config.ts";
 import { EventStore } from "../server/event-store.ts";
 import { startRuntime } from "../server/runtime.ts";
 
@@ -18,12 +18,11 @@ const otherToken = "pn_ot0001.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 test("submission enforces caller auth, policy, retry re-authorization, and survives restart", async () => {
   const directory = await mkdtemp(join(tmpdir(), "notify-e2e-"));
-  const socketPath = join(directory, "submit.sock");
-  const config: NotifyConfig = {
-    schemaVersion: 1,
-    socketPath,
-    callers: {
+  const config = parseNotifyConfig(
+    { schemaVersion: 2 },
+    {
       example: {
+        schemaVersion: 2,
         keys: [
           { id: "ex0001", tokenHash: hashToken(ownerToken) },
           { id: "ex0002", tokenHash: hashToken(ownerTokenRotated) },
@@ -34,13 +33,14 @@ test("submission enforces caller auth, policy, retry re-authorization, and survi
         },
       },
       other: {
+        schemaVersion: 2,
         keys: [{ id: "ot0001", tokenHash: hashToken(otherToken) }],
         policy: {
           allowedSources: ["other", "fixture"],
         },
       },
     },
-  };
+  );
   const sent: Parameters<PluginNotifications["send"]>[0][] = [];
   let accepting = true;
   const notifications: PluginNotifications = {
@@ -54,8 +54,10 @@ test("submission enforces caller auth, policy, retry re-authorization, and survi
 
   function call(method: string, path: string, token?: string, data?: unknown) {
     return new Promise<{ status: number | undefined; body: Record<string, unknown> }>((resolve, reject) => {
+      const address = runtime?.address;
+      if (!address) return reject(new Error("Runtime listener is not started"));
       const body = data === undefined ? undefined : JSON.stringify(data);
-      const req = request({ socketPath, path, method, headers: {
+      const req = request({ host: address.host, port: address.port, path, method, headers: {
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ...(body ? { "content-type": "application/json", "content-length": Buffer.byteLength(body) } : {}),
       } }, (res) => {
@@ -69,7 +71,7 @@ test("submission enforces caller auth, policy, retry re-authorization, and survi
   }
 
   try {
-    runtime = await startRuntime(directory, config, notifications);
+    runtime = await startRuntime(directory, config, notifications, { portOverride: 0 });
     const path = "/v1/notifications";
     const event = { eventKey: "text", source: "fixture", title: "Test", body: "A text notification" };
     assert.equal((await call("POST", path, undefined, event)).status, 401);
@@ -196,7 +198,7 @@ test("submission enforces caller auth, policy, retry re-authorization, and survi
         },
       },
     };
-    runtime = await startRuntime(directory, tightenedConfig, notifications);
+    runtime = await startRuntime(directory, tightenedConfig, notifications, { portOverride: 0 });
     const deniedRetry = await call("POST", path, ownerToken, {
       ...event, eventKey: "attachment", title: "Retry without attachment", body: "Retry body",
     });
@@ -219,7 +221,7 @@ test("submission enforces caller auth, policy, retry re-authorization, and survi
         },
       },
     };
-    runtime = await startRuntime(directory, sensitiveConfig, notifications);
+    runtime = await startRuntime(directory, sensitiveConfig, notifications, { portOverride: 0 });
     const failedUpgradedRetry = await call("POST", path, ownerToken, {
       ...event, eventKey: "attachment", sensitive: false, title: "Changed retry title", body: "Changed retry body",
     });
@@ -230,7 +232,7 @@ test("submission enforces caller auth, policy, retry re-authorization, and survi
     await runtime.close();
     runtime = undefined;
     accepting = true;
-    runtime = await startRuntime(directory, config, notifications);
+    runtime = await startRuntime(directory, config, notifications, { portOverride: 0 });
     await delay(100);
     assert.equal((await call("GET", `${path}/${id}`, ownerToken)).body.status, "opened");
     assert.equal((await call("GET", `${path}/${failedId}`, ownerToken)).body.status, "failed");
@@ -262,7 +264,8 @@ test("submission enforces caller auth, policy, retry re-authorization, and survi
     // Restart with empty callers: RPC history remains accessible
     await runtime.close();
     runtime = undefined;
-    runtime = await startRuntime(directory, { schemaVersion: 1, socketPath, callers: {} }, notifications);
+    runtime = await startRuntime(directory, parseNotifyConfig({ schemaVersion: 2 }), notifications, { portOverride: 0 });
+    assert.equal(runtime.address, undefined);
     assert.equal(runtime.detail(id)?.status, "opened");
     assert.equal(runtime.detail(failedId)?.status, "accepted");
     assert.equal(sent.length, 4);
@@ -274,15 +277,16 @@ test("submission enforces caller auth, policy, retry re-authorization, and survi
 
 test("an opened legacy record without acceptedAt is not repushed on replay", async () => {
   const directory = await mkdtemp(join(tmpdir(), "notify-opened-replay-"));
-  const socketPath = join(directory, "submit.sock");
   const fixtureToken = "pn_fix001.ddddddddddddddddddddddddddddddddddddddddddd";
   let attempts = 0;
   let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
 
   function call(data: unknown) {
     return new Promise<{ status: number | undefined; body: Record<string, unknown> }>((resolve, reject) => {
+      const address = runtime?.address;
+      if (!address) return reject(new Error("Runtime listener is not started"));
       const body = JSON.stringify(data);
-      const requestValue = request({ socketPath, path: "/v1/notifications", method: "POST", headers: {
+      const requestValue = request({ host: address.host, port: address.port, path: "/v1/notifications", method: "POST", headers: {
         authorization: `Bearer ${fixtureToken}`,
         "content-type": "application/json",
         "content-length": Buffer.byteLength(body),
@@ -310,18 +314,17 @@ test("an opened legacy record without acceptedAt is not repushed on replay", asy
       store.close();
     }
 
-    runtime = await startRuntime(directory, {
-      schemaVersion: 1,
-      socketPath,
-      callers: {
-        fixture: { keys: [{ id: "fix001", tokenHash: hashToken(fixtureToken) }] },
+    runtime = await startRuntime(directory, parseNotifyConfig(
+      { schemaVersion: 2 },
+      {
+        fixture: { schemaVersion: 2, keys: [{ id: "fix001", tokenHash: hashToken(fixtureToken) }] },
       },
-    }, {
+    ), {
       async send() {
         attempts++;
         return { status: "sent", notificationId: "unexpected" };
       },
-    });
+    }, { portOverride: 0 });
     await new Promise<void>((resolve) => setImmediate(resolve));
     const replay = await call({
       eventKey: "opened-without-acceptance", source: "fixture", title: "Changed", body: "Changed body",
@@ -331,6 +334,247 @@ test("an opened legacy record without acceptedAt is not repushed on replay", asy
     assert.equal(replay.body.status, "opened");
     assert.equal(replay.body.acceptedAt, null);
     assert.equal(attempts, 0);
+  } finally {
+    await runtime?.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("supports minimal standard JSON, third-party webhook mapping, and failed-event storage admission cap", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "notify-mapping-e2e-"));
+  const minimalToken = "pn_min001.1111111111111111111111111111111111111111111";
+  const webhookToken = "pn_whk001.2222222222222222222222222222222222222222222";
+  let deliverMode: "ok" | "rate_limited" | "failed" = "ok";
+  let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
+
+  const config = parseNotifyConfig(
+    { schemaVersion: 2 },
+    {
+      minimal: {
+        schemaVersion: 2,
+        keys: [{ id: "min001", tokenHash: hashToken(minimalToken) }],
+        policy: { allowedSources: ["backup-script"], requireSensitive: true },
+        defaults: { source: "backup-script", severity: "warning", tags: ["prod", "nightly"] },
+      },
+      uptime: {
+        schemaVersion: 2,
+        keys: [{ id: "whk001", tokenHash: hashToken(webhookToken) }],
+        policy: { requireSensitive: true },
+        defaults: { tags: ["monitoring"] },
+        mapping: {
+          title: { path: ["monitor.name", "msg"], truncate: true },
+          body: { path: ["msg", "heartbeat.msg"], truncate: true },
+          severity: {
+            path: "heartbeat.status",
+            valueMap: { "0": "error", "1": "info" },
+            default: "warning",
+          },
+          tags: [{ path: "labels", format: "key-value", keys: ["env"] }],
+        },
+      },
+    },
+  );
+
+  function post(token: string, payload: unknown) {
+    return new Promise<{ status: number | undefined; body: Record<string, unknown> }>((resolve, reject) => {
+      const address = runtime?.address;
+      if (!address) return reject(new Error("Runtime listener is not started"));
+      const body = JSON.stringify(payload);
+      const req = request({
+        host: address.host,
+        port: address.port,
+        path: "/v1/notifications",
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(body),
+        },
+      }, (res) => {
+        let raw = "";
+        res.setEncoding("utf8").on("data", (chunk: string) => { raw += chunk; });
+        res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(raw) }));
+      });
+      req.on("error", reject);
+      req.end(body);
+    });
+  }
+
+  try {
+    runtime = await startRuntime(directory, config, {
+      async send() {
+        if (deliverMode === "rate_limited") return { status: "rate_limited" };
+        if (deliverMode === "failed") throw new Error("Synthetic transport failure");
+        return { status: "sent", notificationId: "ok" };
+      },
+    }, { portOverride: 0, maxFailedEventsPerCaller: 1, maxFailedEventsGlobal: 5 });
+
+    // Minimal standard JSON omits eventKey, source, severity
+    const minRes = await post(minimalToken, { title: "Backup done", body: "Completed in 12s", tags: ["db"] });
+    assert.equal(minRes.status, 201);
+    const minDetail = runtime.detail(String(minRes.body.id));
+    assert.equal(minDetail?.source, "backup-script");
+    assert.equal(minDetail?.severity, "warning");
+    assert.equal(minDetail?.sensitive, true);
+    assert.deepEqual(minDetail?.tags, ["prod", "nightly", "db"]);
+
+    // Third-party Uptime Kuma webhook mapping
+    const hookRes = await post(webhookToken, {
+      heartbeat: { status: 0, msg: "timeout" },
+      monitor: { name: "API Gateway" },
+      msg: "[API Gateway] [Down] timeout",
+      labels: { env: "prod", ignored: "secret" },
+    });
+    assert.equal(hookRes.status, 201);
+    const hookDetail = runtime.detail(String(hookRes.body.id));
+    assert.equal(hookDetail?.source, "uptime");
+    assert.equal(hookDetail?.title, "API Gateway");
+    assert.equal(hookDetail?.severity, "error");
+    assert.equal(hookDetail?.sensitive, true);
+    assert.deepEqual(hookDetail?.tags, ["monitoring", "env=prod"]);
+
+    // Invalid mapping payload returns 400 invalid_mapping_input
+    const badHook = await post(webhookToken, { unrelated: true });
+    assert.equal(badHook.status, 400);
+    assert.equal(badHook.body.code, "invalid_mapping_input");
+
+    // One-shot submission (omitting eventKey) that hits Paseo 429 must NOT permanently occupy failed-event capacity
+    deliverMode = "rate_limited";
+    const failedOneShot = await post(webhookToken, {
+      heartbeat: { status: 0, msg: "timeout" },
+      monitor: { name: "API Gateway" },
+      msg: "Down",
+    });
+    assert.equal(failedOneShot.status, 429);
+    assert.equal(failedOneShot.body.code, "paseo_rate_limited");
+
+    deliverMode = "ok";
+    const recoveredOneShot = await post(webhookToken, {
+      heartbeat: { status: 1, msg: "ok" },
+      monitor: { name: "API Gateway" },
+      msg: "Recovered",
+    });
+    assert.equal(recoveredOneShot.status, 201);
+    assert.equal(recoveredOneShot.body.status, "accepted");
+
+    // Failed-event storage admission cap blocks new events when full (for explicit keys), while allowing explicit retry
+    deliverMode = "failed";
+    const firstFailed = await post(minimalToken, { eventKey: "retry-1", title: "Outage 1", body: "Down" });
+    assert.equal(firstFailed.status, 503);
+    assert.equal(firstFailed.body.code, "delivery_failed");
+
+    const secondBlocked = await post(minimalToken, { eventKey: "retry-2", title: "Outage 2", body: "Down" });
+    assert.equal(secondBlocked.status, 503);
+    assert.equal(secondBlocked.body.code, "storage_capacity_reached");
+
+    // Explicit retry of the existing failed event still succeeds once delivery recovers
+    deliverMode = "ok";
+    const retried = await post(minimalToken, { eventKey: "retry-1", title: "Outage 1", body: "Down" });
+    assert.equal(retried.status, 201);
+    assert.equal(retried.body.status, "accepted");
+  } finally {
+    await runtime?.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("in-flight one-shot delivery survives retention sweep and unknown-outcome transport failure stays openable until TTL", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "notify-oneshot-safety-"));
+  const token = "pn_os0001.3333333333333333333333333333333333333333333";
+  const config = parseNotifyConfig(
+    { schemaVersion: 2 },
+    {
+      oneshot: {
+        schemaVersion: 2,
+        keys: [{ id: "os0001", tokenHash: hashToken(token) }],
+        policy: { allowAttachments: true },
+      },
+    },
+  );
+  const pdfBase64 = Buffer.from("%PDF-1.0\nhello").toString("base64");
+  let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
+  let releaseSend: (() => void) | undefined;
+  let sendStarted: (() => void) | undefined;
+  let mode: "pause-then-sent" | "throw-after-capture" = "pause-then-sent";
+  const capturedKeys: string[] = [];
+
+  function post(payload: unknown) {
+    return new Promise<{ status: number | undefined; body: Record<string, unknown> }>((resolve, reject) => {
+      const address = runtime?.address;
+      if (!address) return reject(new Error("Runtime listener is not started"));
+      const body = JSON.stringify(payload);
+      const req = request({
+        host: address.host,
+        port: address.port,
+        path: "/v1/notifications",
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(body),
+        },
+      }, (res) => {
+        let raw = "";
+        res.setEncoding("utf8").on("data", (chunk: string) => { raw += chunk; });
+        res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(raw) }));
+      });
+      req.on("error", reject);
+      req.end(body);
+    });
+  }
+
+  try {
+    runtime = await startRuntime(directory, config, {
+      async send(payload) {
+        if (payload.key) capturedKeys.push(payload.key);
+        if (mode === "pause-then-sent") {
+          sendStarted?.();
+          await new Promise<void>((resolve) => { releaseSend = resolve; });
+          return { status: "sent", notificationId: "ok" };
+        }
+        throw new Error("Ack lost after downstream accepted");
+      },
+    }, { portOverride: 0, maxFailedEventsPerCaller: 1, maxOneShotFailedPerCaller: 1 });
+
+    // 1. In-flight one-shot delivery MUST survive a retention sweep past the 5-minute threshold
+    const startedPromise = new Promise<void>((resolve) => { sendStarted = resolve; });
+    const inFlightResponse = post({
+      title: "Slow push",
+      body: "Still delivering",
+      attachments: [{ name: "a.pdf", mime: "application/pdf", base64: pdfBase64 }],
+    });
+    await startedPromise;
+    runtime.sweepNow(new Date(Date.now() + 10 * 60_000));
+    releaseSend?.();
+
+    const accepted = await inFlightResponse;
+    assert.equal(accepted.status, 201);
+    const acceptedId = String(accepted.body.id);
+    assert.equal(runtime.detail(acceptedId)?.status, "accepted");
+    assert.equal(Buffer.from(runtime.attachment(acceptedId, 0, 0, 1024)?.base64 ?? "", "base64").toString(), "%PDF-1.0\nhello");
+
+    // 2. Transport failure (unknown outcome) keeps the one-shot event openable, does not block explicit-key events, and cleans up after TTL
+    mode = "throw-after-capture";
+    const unknownOutcome = await post({
+      title: "Ambiguous push",
+      body: "May have arrived",
+      attachments: [{ name: "b.pdf", mime: "application/pdf", base64: pdfBase64 }],
+    });
+    assert.equal(unknownOutcome.status, 503);
+    assert.equal(unknownOutcome.body.code, "delivery_failed");
+    const unknownId = capturedKeys[1]!;
+    assert.equal(runtime.detail(unknownId)?.title, "Ambiguous push");
+    assert.ok(runtime.attachment(unknownId, 0, 0, 1024));
+
+    // Explicit-key event still has its own separate failed-event budget (not blocked by one-shot unknown-outcome)
+    const explicitAttempt = await post({ eventKey: "explicit-1", title: "Explicit", body: "Retryable" });
+    assert.equal(explicitAttempt.status, 503);
+    assert.equal(explicitAttempt.body.code, "delivery_failed");
+
+    // After 6 minutes, sweepNow removes the unaccepted one-shot row while preserving the explicit-key failed row
+    runtime.sweepNow(new Date(Date.now() + 6 * 60_000));
+    assert.equal(runtime.detail(unknownId), undefined);
+    assert.equal(runtime.detail(capturedKeys[2]!)?.status, "failed");
   } finally {
     await runtime?.close();
     await rm(directory, { recursive: true, force: true });

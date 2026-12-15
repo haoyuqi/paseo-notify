@@ -5,50 +5,48 @@
 | Path | Responsibility |
 | --- | --- |
 | `paseo-plugin.json` | Declares the plugin ID, minimum Paseo version (0.20.3), localized descriptions and screenshot paths. |
-| `index.server.ts` | Loads config from the daemon home, starts the runtime, and registers the Paseo RPC handlers. |
+| `index.server.ts` | Loads config and per-caller files from the daemon home, starts the runtime, and registers the Paseo RPC handlers. |
 | `index.client.tsx` | Registers the notification detail screen and the notification-open handler. |
-| `shared/rpc.ts` | Defines the typed RPCs for event detail, opening status, conversation creation, and attachment chunks. |
+| `shared/rpc.ts` | Defines the typed RPCs for event detail (including `tags`), opening status, conversation creation, and attachment chunks. |
 
 The plugin catalog uses [OVERVIEW.md](../OVERVIEW.md) and [OVERVIEW.zh-CN.md](../OVERVIEW.zh-CN.md) for its English and Simplified Chinese listings. The package includes both files and the screenshots in `assets/`.
 
 ## Submitting and delivering notifications
 
-1. [`server/submit-server.ts`](../server/submit-server.ts) serves `POST /v1/notifications` and `GET /v1/notifications/:id` over a Unix socket with explicit HTTP timeouts, duplicate-header rejection, `405`/`415` enforcement, sanitized audit logging, and an explicit `NotificationStatus` allowlist DTO. It delegates credential checks to [`server/auth.ts`](../server/auth.ts) (`pn_<keyId>.<secret>` hashed with SHA-256 and `timingSafeEqual`) and uses [`server/strict-json.ts`](../server/strict-json.ts) to reject duplicate JSON keys.
-2. [`server/event-input.ts`](../server/event-input.ts) validates the request. The required fields are `eventKey`, `source`, `title`, and `body`. The defaults are `severity: "info"`, `sensitive: false`, and `clickBehavior: "details"`. The runtime supplies the current time if `occurredAt` is missing.
-3. [`server/authorization.ts`](../server/authorization.ts) enforces caller policies in two stages (basic capabilities before resolution, and full `ResolvedConversationTarget` intersection after resolution), re-authorizes stored `failed` events on retry, monotonically upgrades `requireSensitive`, and gates first-time Agent creation.
-4. [`server/runtime.ts`](../server/runtime.ts) orchestrates validation, authorization, target snapshotting, persistence, and delivery. [`server/event-store.ts`](../server/event-store.ts) uses one SQLite table, `events`, with a unique key on `(owner_id, idempotency_key)`. It stores the complete event, lifecycle timestamps, click behavior, requested conversation options, canonical `resolved_conversation_target` snapshot, and any associated conversation ID.
-5. [`server/rate-limiter.ts`](../server/rate-limiter.ts) manages in-memory token buckets. One shared bucket holds 10 tokens and refills one every 6 seconds. Each caller has a bucket of 3 that refills one every 12 seconds across all its keys. Restarting or reloading the plugin resets all buckets.
-6. For a new event, `runtime.ts` calls `limits.check` before writing attachments or the event. For a failed replay, it reauthorizes the stored event. `deliverOnce` skips accepted or opened events and joins any in-flight attempt before calling `limits.take` to charge both buckets once.
-7. [`server/delivery.ts`](../server/delivery.ts) sends the original event UUID as the push key. Both `sent` and `deduplicated` count as acceptance. The runtime records daemon acceptance in `acceptedAt` and the first open in `openedAt`. Paseo throttling returns HTTP 429 and transport failures return HTTP 503. Neither schedules a retry.
-8. `submit-server.ts` adds [the caller’s current plugin quota](api.md#plugin-notification-quota) to successful POST and GET responses and to application 429 and 503 errors. The response exposes only the smaller balance. SQLite stores event status separately from this live quota.
+1. [`server/listen-address.ts`](../server/listen-address.ts) validates `listen.host` strictly as a private IPv4 (`127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`) or private IPv6 (`::1`, `fc00::/7`) literal, rejecting wildcards, hostnames, link-local, multicast, and public IPs, and normalizes socket `remoteAddress` values.
+2. [`server/ingress-limiter.ts`](../server/ingress-limiter.ts) provides independent HTTP admission limits: global (64) and per-IP (16) connection caps, pre-auth failure throttling (20/min/IP with 1,024-IP LRU bound and 5-minute TTL), and concurrent body-read caps (8 global, 2 per caller).
+3. [`server/submit-server.ts`](../server/submit-server.ts) serves `POST /v1/notifications` and `GET /v1/notifications/<uuid>` over HTTP/1.1 (`127.0.0.1:6766` by default) with exact route matching, strict framing (`411`/`413`/`415`/`417`), tiered body limits (256 KiB standard, 512 KiB mapping, 12 MiB attachments), `X-Content-Type-Options: nosniff`, `Connection: close` on early rejections, sanitized audit logging with canonical `remoteAddress`, and bounded graceful shutdown. It delegates credential checks to [`server/auth.ts`](../server/auth.ts) (`pn_<keyId>.<secret>` hashed with SHA-256 and `timingSafeEqual`) and uses [`server/strict-json.ts`](../server/strict-json.ts) to reject duplicate JSON keys and `__proto__`.
+4. [`server/event-mapper.ts`](../server/event-mapper.ts) compiles per-caller declarative `mapping` rules at config load into immutable safe path, `{{path}}` template, `valueMap`, and `key-value` tag plans with bounded execution and opt-in UTF-16-safe truncation (`title`/`body` only).
+5. [`server/event-input.ts`](../server/event-input.ts) separates wire input (`standardWireEventSchema`, allowing minimal `{ title, body }` payloads) from canonical validation (`eventInputSchema`) via `applyCallerDefaults()` (merging `source`, `severity`, `sensitive`, `tags`, `clickBehavior`, and provider-aware `conversation` defaults, generating a UUID `eventKey` if omitted).
+6. [`server/authorization.ts`](../server/authorization.ts) enforces caller policies in two stages (basic capabilities before resolution, and full `ResolvedConversationTarget` intersection after resolution), re-authorizes stored `failed` events on retry, monotonically upgrades `requireSensitive`, and gates first-time Agent creation including `conversation_prompt` revocation checks.
+7. [`server/runtime.ts`](../server/runtime.ts) starts the HTTP listener only when at least one usable submission credential exists, enforces failed-event storage admission caps (200 per caller, 1,000 global -> HTTP 503 `storage_capacity_reached`), and orchestrates validation, authorization, target and prompt snapshotting, persistence, and delivery. [`server/event-store.ts`](../server/event-store.ts) uses one SQLite table, `events`, with a unique key on `(owner_id, idempotency_key)`, storing `tags`, `resolved_conversation_target`, and `conversation_prompt`.
+8. [`server/rate-limiter.ts`](../server/rate-limiter.ts) manages in-memory delivery token buckets (shared 10 / 6s, per-caller 3 / 12s). [`server/delivery.ts`](../server/delivery.ts) sends the original event UUID as the push key. `submit-server.ts` adds [the caller’s current plugin quota](api.md#plugin-notification-quota) to successful POST/GET responses and delivery 429/503 errors (never on pre-auth `ingress_rate_limited`).
 
-The runtime also supports attachment storage and retrieval. The server validates PNG, JPEG, and PDF inputs, with a limit of two files and 4 MiB per file. SQLite stores attachment metadata and a SHA-256 reference. Original bytes are kept in the private `attachments/` directory and retrieved through RPC. The client can show images and uses a document frame for PDF on web. Native clients currently show a PDF limitation message.
+The runtime also supports attachment storage and retrieval. The server validates PNG, JPEG, and PDF inputs, with a limit of two files and 4 MiB per file. SQLite stores attachment metadata and a SHA-256 reference. Original bytes are kept in the private `attachments/` directory and retrieved through RPC.
 
 ## Opening notifications and conversations
 
 - [`client/notification-open.ts`](../client/notification-open.ts) records the open and looks up the event. [`client/notification-routing.ts`](../client/notification-routing.ts) chooses the existing Agent or the detail screen.
-- [`client/event-detail.tsx`](../client/event-detail.tsx) shows the event, uses [`client/detail-retry.ts`](../client/detail-retry.ts) for reconnects, and records the open if needed. Conversation mode presents confirmation before creation. On failure the user can still view the event.
-- [`server/conversations.ts`](../server/conversations.ts) resolves `project`, `provider`, `modeId`, and `thinkingOptionId` against daemon defaults and allowed overrides and canonicalizes directories (`realpathSync`). The runtime authorizes and snapshots the resolved target before persisting a conversation-mode request, and re-verifies caller status, policy, and canonical directory match before creating an Agent. Invalid combinations return HTTP 400 with `invalid_conversation_options`; policy violations return HTTP 403 (`forbidden_*`). Structurally invalid input returns `invalid_notification`. A valid replay keeps the original event and options.
-- Agent creation uses an event-specific idempotency key and saves the returned Agent ID. The initial message contains the source, occurrence time, and body. Subsequent conversation-mode taps use the saved ID.
+- [`client/event-detail.tsx`](../client/event-detail.tsx) shows the event, passive wrapped `tags` chips, attachments, and conversation confirmation.
+- [`server/conversations.ts`](../server/conversations.ts) resolves `project`, `provider`, `modeId`, and `thinkingOptionId` against daemon defaults and allowed overrides and canonicalizes directories (`realpathSync`). Agent creation uses an event-specific idempotency key and formats the initial message with a fixed safety header, optional snapshotted `Operator instructions:` (`defaults.prompt`), and JSON-serialized `Untrusted event data:`.
 
 ## State and configuration
 
-[`server/config.ts`](../server/config.ts) reads `<daemon-home>/paseo-notify/config.json` with strict duplicate-key rejection and sanitized error codes. The daemon user must own the state directory and config file. Use mode `0700` for directories and `0600` for the file. The default socket and database are `submit.sock` and `events.sqlite` in the same directory.
+[`server/config.ts`](../server/config.ts) reads `<daemon-home>/paseo-notify/config.json` and `<daemon-home>/paseo-notify/callers/<callerId>.json` using `O_NOFOLLOW` + `fstatSync` with strict duplicate-key rejection and sanitized error codes. Directories must be mode `0700` and config files `0600` or `0400`, owned by the daemon user.
 
-| Config key | Description |
+| Config file / key | Description |
 | --- | --- |
-| `schemaVersion` | Required integer `1`. Rejects legacy `tokens` configs and unsupported versions. |
-| `callers` | Immutable caller IDs mapped to `{ enabled?, keys[], policy? }`. Each key stores `{ id, tokenHash, expiresAt?, revokedAt? }` with globally unique `id` and `sha256:` `tokenHash`. Default policy allows only `source === callerId`, no attachments, and no conversations. |
-| `socketPath` | Optional absolute path for the submission socket. Parent directory must be private (`0700`) and owned by the daemon user, and the path must fit platform limits. |
-| `retentionDays` | Optional integer from 1 to 365, default 30. [`server/retention.ts`](../server/retention.ts) sweeps daemon-accepted events at startup and hourly. The cutoff uses the event's first acceptance time. Failed records remain available for explicit replay. |
-| `conversation` | Optional default `cwd`, Paseo `provider/model` ID, `modeId`, and `thinkingOptionId`. |
-| `conversationOverrides` | Optional project aliases mapped to absolute paths, and allowed model IDs mapped to permitted modes and thinking options. A model change drops the previous model's mode and thinking defaults. |
+| `config.json` -> `schemaVersion` | Required integer `2`. Rejects legacy `schemaVersion: 1`, `socketPath`, and inline `callers`. |
+| `config.json` -> `listen` | Optional `{ host?, port? }` defaulting to `127.0.0.1:6766`. Strictly private IPv4/IPv6 literals only. |
+| `config.json` -> `retentionDays` | Optional integer from 1 to 365, default 30. [`server/retention.ts`](../server/retention.ts) sweeps daemon-accepted events at startup and hourly. |
+| `config.json` -> `conversation` / `conversationOverrides` | Optional default Agent target and project/model override allowlists. |
+| `callers/<callerId>.json` | Per-caller config (`schemaVersion: 2`, `enabled?`, `keys[]`, `policy?`, `defaults?`, `mapping?`). Filename stem is the immutable `callerId`. Key IDs and `sha256:` token hashes must be globally unique across all caller files. |
 
-SQLite migrates legacy unaccepted rows to `failed`. Existing accepted and opened timestamps, event IDs, and conversation associations survive migration. An opened record with no acceptance timestamp keeps that timestamp empty and is treated as opened on replay.
+SQLite migrates legacy databases transactionally, adding `tags` (`[]`) and `conversation_prompt` (`null`) while preserving existing timestamps, attachments, and conversation associations.
 
 ## Verification
 
 - `npm run check`, `npm test`, and `npm run test:e2e` cover typing, unit behavior, and integrated plugin behavior with synthetic inputs.
-- `bash test/run-isolated-daemon.sh` installs an unpacked `npm pack` artifact into a temporary daemon without the checkout's `node_modules`. It disables relay and runs `test/live-daemon.integration.mjs` on port 16767. Set `PASEO_NOTIFY_TEST_ENDPOINT` to use another loopback port or `PASEO_NOTIFY_TEST_CLI_VERSION` to test a CLI other than 0.20.3.
-- [CI](../.github/workflows/ci.yml) runs on PRs, pushes to `main`, and merge-group events, and is callable by other workflows. The aggregate check is `CI result`. [Daily full test](../.github/workflows/daily-full-test.yml) runs at 17:23 UTC or on demand and adds a check against the latest published Paseo CLI.
+- `bash test/run-isolated-daemon.sh` installs an unpacked `npm pack` artifact into a temporary daemon without the checkout's `node_modules`. It disables relay and runs `test/live-daemon.integration.mjs`.
+- [CI](../.github/workflows/ci.yml) runs on PRs, pushes to `main`, and merge-group events, and is callable by other workflows. [Daily full test](../.github/workflows/daily-full-test.yml) adds a check against the latest published Paseo CLI.
 - [Release guide](releasing.md) covers GitHub releases, the AI notes API, and npm distribution.

@@ -1,18 +1,27 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createAuthenticator, hashToken } from "../server/auth.ts";
-import type { NotifyConfig } from "../server/config.ts";
+import {
+  ATTACHMENT_MAX_BODY_BYTES,
+  createAuthenticator,
+  hashToken,
+  MAPPING_MAX_BODY_BYTES,
+  STANDARD_MAX_BODY_BYTES,
+} from "../server/auth.ts";
+import { parseNotifyConfig } from "../server/config.ts";
 
 const token1 = "pn_rot001.1111111111111111111111111111111111111111111";
 const token2 = "pn_rot002.2222222222222222222222222222222222222222222";
 const revokedToken = "pn_rev001.3333333333333333333333333333333333333333333";
 const expiringToken = "pn_exp001.4444444444444444444444444444444444444444444";
 const disabledToken = "pn_dis001.5555555555555555555555555555555555555555555";
+const attachToken = "pn_att001.6666666666666666666666666666666666666666666";
+const mapToken = "pn_map001.7777777777777777777777777777777777777777777";
 
-const config: NotifyConfig = {
-  schemaVersion: 1,
-  callers: {
+const config = parseNotifyConfig(
+  { schemaVersion: 2 },
+  {
     "backup-job": {
+      schemaVersion: 2,
       enabled: true,
       keys: [
         { id: "rot001", tokenHash: hashToken(token1) },
@@ -22,25 +31,42 @@ const config: NotifyConfig = {
       ],
     },
     "disabled-job": {
+      schemaVersion: 2,
       enabled: false,
-      keys: [
-        { id: "dis001", tokenHash: hashToken(disabledToken) },
-      ],
+      keys: [{ id: "dis001", tokenHash: hashToken(disabledToken) }],
+    },
+    "attach-job": {
+      schemaVersion: 2,
+      keys: [{ id: "att001", tokenHash: hashToken(attachToken) }],
+      policy: { allowAttachments: true },
+    },
+    "webhook-job": {
+      schemaVersion: 2,
+      keys: [{ id: "map001", tokenHash: hashToken(mapToken) }],
+      mapping: { title: { path: "title" }, body: { path: "body" } },
     },
   },
-};
+);
 
-test("supports multi-key rotation under the same caller identity", () => {
+test("supports multi-key rotation and assigns tiered body limits per caller", () => {
   const auth = createAuthenticator(config);
   const first = auth.authenticate([`Bearer ${token1}`]);
   const second = auth.authenticate([`bearer ${token2}`]);
+  const attach = auth.authenticate([`Bearer ${attachToken}`]);
+  const mapped = auth.authenticate([`Bearer ${mapToken}`]);
   assert.equal(first.ok, true);
   assert.equal(second.ok, true);
-  if (first.ok && second.ok) {
+  assert.equal(attach.ok, true);
+  assert.equal(mapped.ok, true);
+  if (first.ok && second.ok && attach.ok && mapped.ok) {
     assert.equal(first.caller.id, "backup-job");
     assert.equal(first.caller.keyId, "rot001");
+    assert.equal(first.caller.maxBodyBytes, STANDARD_MAX_BODY_BYTES);
     assert.equal(second.caller.id, "backup-job");
     assert.equal(second.caller.keyId, "rot002");
+    assert.equal(attach.caller.maxBodyBytes, ATTACHMENT_MAX_BODY_BYTES);
+    assert.equal(mapped.caller.maxBodyBytes, MAPPING_MAX_BODY_BYTES);
+    assert.ok(mapped.caller.mapping);
   }
 });
 

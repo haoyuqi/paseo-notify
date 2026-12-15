@@ -1,9 +1,20 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { tokenPattern, type CallerPolicy, type NotifyConfig, type Severity } from "./config.ts";
+import {
+  tokenPattern,
+  type CallerDefaults,
+  type CallerPolicy,
+  type NotifyConfig,
+  type Severity,
+} from "./config.ts";
+import type { CompiledCallerMapping } from "./event-mapper.ts";
 
 export const TOKEN_PATTERN = tokenPattern;
 const BEARER_HEADER_PATTERN = /^Bearer ([^\s]+)$/i;
 const DUMMY_DIGEST = createHash("sha256").update("paseo-notify-dummy-token-digest", "utf8").digest();
+
+export const STANDARD_MAX_BODY_BYTES = 256 * 1024;
+export const MAPPING_MAX_BODY_BYTES = 512 * 1024;
+export const ATTACHMENT_MAX_BODY_BYTES = 12 * 1024 * 1024;
 
 export interface ResolvedCallerConversationPolicy {
   readonly enabled: boolean;
@@ -24,6 +35,9 @@ export interface AuthenticatedCaller {
   readonly id: string;
   readonly keyId: string;
   readonly policy: ResolvedCallerPolicy;
+  readonly defaults?: CallerDefaults;
+  readonly mapping?: CompiledCallerMapping;
+  readonly maxBodyBytes: number;
 }
 
 export type AuthFailureReason =
@@ -80,6 +94,9 @@ interface KeyIndexEntry {
   readonly revoked: boolean;
   readonly expiresAtMs?: number;
   readonly policy: ResolvedCallerPolicy;
+  readonly defaults?: CallerDefaults;
+  readonly mapping?: CompiledCallerMapping;
+  readonly maxBodyBytes: number;
 }
 
 export function createAuthenticator(config: NotifyConfig): Authenticator {
@@ -88,6 +105,13 @@ export function createAuthenticator(config: NotifyConfig): Authenticator {
   for (const [callerId, caller] of Object.entries(config.callers)) {
     const enabled = caller.enabled !== false;
     const policy = resolveCallerPolicy(callerId, caller.policy);
+    const mapping = caller.compiledMapping;
+    const maxBodyBytes = mapping
+      ? MAPPING_MAX_BODY_BYTES
+      : policy.allowAttachments
+        ? ATTACHMENT_MAX_BODY_BYTES
+        : STANDARD_MAX_BODY_BYTES;
+
     for (const key of caller.keys) {
       const hex = key.tokenHash.slice("sha256:".length);
       const parsedExpiry = key.expiresAt !== undefined ? Date.parse(key.expiresAt) : undefined;
@@ -102,6 +126,9 @@ export function createAuthenticator(config: NotifyConfig): Authenticator {
         revoked: key.revokedAt !== undefined,
         expiresAtMs: parsedExpiry,
         policy,
+        ...(caller.defaults ? { defaults: caller.defaults } : {}),
+        ...(mapping ? { mapping } : {}),
+        maxBodyBytes,
       });
     }
   }
@@ -149,6 +176,9 @@ export function createAuthenticator(config: NotifyConfig): Authenticator {
           id: entry.callerId,
           keyId: entry.keyId,
           policy: entry.policy,
+          ...(entry.defaults ? { defaults: entry.defaults } : {}),
+          ...(entry.mapping ? { mapping: entry.mapping } : {}),
+          maxBodyBytes: entry.maxBodyBytes,
         },
       };
     },

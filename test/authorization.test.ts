@@ -1,23 +1,31 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { resolveCallerPolicy, type AuthenticatedCaller } from "../server/auth.ts";
+import {
+  resolveCallerPolicy,
+  STANDARD_MAX_BODY_BYTES,
+  type AuthenticatedCaller,
+} from "../server/auth.ts";
 import {
   authorizeBasicSubmission,
+  authorizeConversationStart,
   authorizeResolvedConversationTarget,
   resolveEffectiveSensitive,
 } from "../server/authorization.ts";
-import type { NotifyConfig } from "../server/config.ts";
+import { parseNotifyConfig, type NotifyConfig } from "../server/config.ts";
 import type { EventInput } from "../server/event-input.ts";
+import type { StoredEvent } from "../server/event-store.ts";
 
-const baseConfig: NotifyConfig = {
-  schemaVersion: 1,
-  callers: {},
+const baseConfig: NotifyConfig = parseNotifyConfig({
+  schemaVersion: 2,
   conversation: { cwd: "/srv/default", provider: "example/default", modeId: "plan" },
   conversationOverrides: {
     projects: { backups: "/srv/backups", web: "/srv/web" },
     models: { "example/alt": { modeIds: ["review", "plan"], thinkingOptionIds: ["low"] } },
   },
-};
+});
 
 function makeEvent(overrides: Partial<EventInput> = {}): EventInput {
   return {
@@ -27,6 +35,7 @@ function makeEvent(overrides: Partial<EventInput> = {}): EventInput {
     body: "Body",
     severity: "info",
     sensitive: false,
+    tags: [],
     clickBehavior: "details",
     attachments: [],
     ...overrides,
@@ -34,7 +43,12 @@ function makeEvent(overrides: Partial<EventInput> = {}): EventInput {
 }
 
 function makeCaller(id: string, policy?: Parameters<typeof resolveCallerPolicy>[1]): AuthenticatedCaller {
-  return { id, keyId: "key001", policy: resolveCallerPolicy(id, policy) };
+  return {
+    id,
+    keyId: "key001",
+    policy: resolveCallerPolicy(id, policy),
+    maxBodyBytes: STANDARD_MAX_BODY_BYTES,
+  };
 }
 
 test("default policy enforces least privilege: own source only, no attachments, no conversation", () => {
@@ -74,7 +88,6 @@ test("enforces maxSeverity and monotonic requireSensitive", () => {
 });
 
 test("conversation policy restricts default vs explicit projects, models, and modeIds", () => {
-  // enabled: true without allowlists -> ONLY global default cwd, model, and default modeId
   const defaultOnly = makeCaller("backup-job", { conversation: { enabled: true } });
   assert.deepEqual(
     authorizeResolvedConversationTarget(baseConfig, defaultOnly.policy, {
@@ -82,21 +95,18 @@ test("conversation policy restricts default vs explicit projects, models, and mo
     }),
     { ok: true },
   );
-  // Cannot request project alias when allowedProjects omitted
   assert.deepEqual(
     authorizeBasicSubmission(baseConfig, defaultOnly, makeEvent({
       clickBehavior: "conversation", conversation: { project: "backups" },
     })),
     { ok: false, code: "forbidden_conversation" },
   );
-  // Cannot request non-default model when allowedModels omitted
   assert.deepEqual(
     authorizeResolvedConversationTarget(baseConfig, defaultOnly.policy, {
       cwd: "/srv/default", provider: "example/alt", modeId: "review",
     }),
     { ok: false, code: "forbidden_conversation" },
   );
-  // Cannot override modeId when allowedModeIds omitted
   assert.deepEqual(
     authorizeResolvedConversationTarget(baseConfig, defaultOnly.policy, {
       cwd: "/srv/default", provider: "example/default", modeId: "review",
@@ -104,7 +114,6 @@ test("conversation policy restricts default vs explicit projects, models, and mo
     { ok: false, code: "forbidden_conversation" },
   );
 
-  // Explicit allowedProjects forbids falling back to global default cwd
   const scoped = makeCaller("backup-job", {
     conversation: {
       enabled: true,
@@ -131,4 +140,87 @@ test("conversation policy restricts default vs explicit projects, models, and mo
     }),
     { ok: false, code: "forbidden_conversation" },
   );
+});
+
+test("authorizeConversationStart fails closed when snapshotted operator prompt is changed or revoked", () => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "notify-authz-prompt-")));
+  try {
+    const configWithPrompt = parseNotifyConfig(
+      {
+        schemaVersion: 2,
+        conversation: { cwd, provider: "example/default", modeId: "plan" },
+      },
+      {
+        ops: {
+          schemaVersion: 2,
+          keys: [],
+          policy: { conversation: { enabled: true } },
+          defaults: { prompt: "Check logs first." },
+        },
+      },
+    );
+    const stored: StoredEvent = {
+      id: "00000000-0000-4000-8000-000000000001",
+      ownerId: "ops",
+      idempotencyKey: "k1",
+      source: "ops",
+      title: "Alert",
+      body: "Body",
+      severity: "error",
+      occurredAt: "2026-01-01T00:00:00Z",
+      status: "accepted",
+      createdAt: "2026-01-01T00:00:00Z",
+      acceptedAt: "2026-01-01T00:00:00Z",
+      openedAt: null,
+      conversationId: null,
+      sensitive: false,
+      tags: [],
+      clickBehavior: "conversation",
+      attachments: [],
+      conversationOptions: {},
+      resolvedConversationTarget: { cwd, provider: "example/default", modeId: "plan" },
+      conversationPrompt: "Check logs first.",
+      explicitEventKey: true,
+    };
+
+    assert.ok(authorizeConversationStart(configWithPrompt, stored));
+
+    // Changed prompt in config revokes stale snapshot
+    const changedConfig = parseNotifyConfig(
+      {
+        schemaVersion: 2,
+        conversation: { cwd, provider: "example/default", modeId: "plan" },
+      },
+      {
+        ops: {
+          schemaVersion: 2,
+          keys: [],
+          policy: { conversation: { enabled: true } },
+          defaults: { prompt: "Updated instruction." },
+        },
+      },
+    );
+    assert.equal(authorizeConversationStart(changedConfig, stored), undefined);
+
+    // Removed prompt in config also revokes stale snapshot
+    const removedConfig = parseNotifyConfig(
+      {
+        schemaVersion: 2,
+        conversation: { cwd, provider: "example/default", modeId: "plan" },
+      },
+      {
+        ops: {
+          schemaVersion: 2,
+          keys: [],
+          policy: { conversation: { enabled: true } },
+        },
+      },
+    );
+    assert.equal(authorizeConversationStart(removedConfig, stored), undefined);
+
+    // Legacy event without prompt snapshot remains allowed
+    assert.ok(authorizeConversationStart(removedConfig, { ...stored, conversationPrompt: null }));
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });

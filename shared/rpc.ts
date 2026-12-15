@@ -24,6 +24,7 @@ export const eventDetailRpc = defineRpc({
     conversationId: z.string().nullable(),
     clickBehavior: z.enum(["details", "conversation"]),
     sensitive: z.boolean(),
+    tags: z.array(z.string()),
     attachments: z.array(z.strictObject({
       name: z.string(),
       mime: z.enum(["image/png", "image/jpeg", "application/pdf"]),
