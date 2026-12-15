@@ -182,8 +182,8 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 | `417` | *（省略）* | 不支持 `Expect` 头（如 `100-continue`）。 |
 | `429` | `ingress_rate_limited` | 触发预认证 IP 失败限流或并发读体上限。 |
 | `429` | `caller_rate_limited` / `global_rate_limited` / `paseo_rate_limited` | 触发调用方、插件全局或 Paseo 投递限流。 |
-| `503` | `storage_capacity_reached` | 未接受（`failed`）积压达到上限（单调用方 200 / 全局 1,000），已有失败事件仍可显式重试。 |
-| `503` | `delivery_failed` | Paseo daemon 未接受发送，可沿用原 `eventKey` 重试。 |
+| `503` | `storage_capacity_reached` | 未接受（`failed`）积压达到上限（显式键事件：单调用方 200 / 全局 1,000；结果未知的一次性事件：在先回收过期一次性记录后，单调用方 50 / 全局 200）。已有显式键失败事件仍可显式重试。 |
+| `503` | `delivery_failed` | 与 Paseo daemon 通信发生传输异常（无法断言未送达，下游可能已接受但确认丢失）。显式键调用方可沿用原 `eventKey` 重试；省略 `eventKey` 重新提交可能产生重复推送。 |
 
 ## 远程与跨机接入
 

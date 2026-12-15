@@ -196,8 +196,8 @@ Look up a notification owned by the authenticated caller. Returns `200 OK` with 
 | `417` | *(omitted)* | `Expect` header (e.g. `100-continue`) is not supported. |
 | `429` | `ingress_rate_limited` | Pre-auth IP failure limit or concurrent body-read cap exceeded. |
 | `429` | `caller_rate_limited` / `global_rate_limited` / `paseo_rate_limited` | Caller, shared plugin, or Paseo delivery limit reached. |
-| `503` | `storage_capacity_reached` | Unaccepted (`failed`) event backlog cap reached (200/caller or 1,000 global); existing failed events can still be retried. |
-| `503` | `delivery_failed` | Paseo daemon did not accept the notification; retry with the same `eventKey`. |
+| `503` | `storage_capacity_reached` | Unaccepted (`failed`) event backlog cap reached (`200`/caller or `1,000` global for explicit-key events; separate `50`/caller or `200` global cap for unknown-outcome one-shot events after reclaiming expired one-shot rows). Existing explicit-key failed events can still be retried. |
+| `503` | `delivery_failed` | Transport failure talking to the Paseo daemon (delivery confirmation may have been lost after downstream acceptance). Explicit-key callers can retry with the same `eventKey`; resubmitting without an `eventKey` may send a duplicate notification. |
 
 ## Remote & Cross-Host Submission
 

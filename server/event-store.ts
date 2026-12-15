@@ -257,15 +257,34 @@ export class EventStore {
     `).run(cutoff.toISOString(), ...excluded);
   }
 
-  /** Delete daemon-accepted events accepted strictly before the valid cutoff. */
-  purgeExpired(before: string): void {
+  /**
+   * Delete daemon-accepted events accepted strictly before the valid cutoff, plus
+   * opened one-shot events without `accepted_at` (e.g. lost ack) opened strictly before the cutoff.
+   */
+  purgeExpired(before: string, excludeEventIds?: ReadonlySet<string>): void {
     const cutoff = new Date(before);
     if (!Number.isFinite(cutoff.getTime())) {
       throw new RangeError('before must be a valid date');
     }
+    const iso = cutoff.toISOString();
+    const excluded = excludeEventIds && excludeEventIds.size > 0 ? [...excludeEventIds] : [];
+    if (excluded.length === 0) {
+      this.database.prepare(`
+        DELETE FROM events
+        WHERE accepted_at < ?
+           OR (explicit_event_key = 0 AND accepted_at IS NULL AND status = 'opened' AND opened_at < ?)
+      `).run(iso, iso);
+      return;
+    }
+    const placeholders = excluded.map(() => '?').join(', ');
     this.database.prepare(`
-      DELETE FROM events WHERE accepted_at < ?
-    `).run(cutoff.toISOString());
+      DELETE FROM events
+      WHERE (
+        accepted_at < ?
+        OR (explicit_event_key = 0 AND accepted_at IS NULL AND status = 'opened' AND opened_at < ?)
+      )
+        AND id NOT IN (${placeholders})
+    `).run(iso, iso, ...excluded);
   }
 
   /** Content addresses still referenced by retained events, for orphan-file sweeping. */
