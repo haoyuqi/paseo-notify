@@ -100,6 +100,7 @@ interface KeyIndexEntry {
 }
 
 export function createAuthenticator(config: NotifyConfig): Authenticator {
+  const legacyIndex = new Map<string, KeyIndexEntry>();
   const keyIndex = new Map<string, KeyIndexEntry>();
 
   for (const [callerId, caller] of Object.entries(config.callers)) {
@@ -118,7 +119,8 @@ export function createAuthenticator(config: NotifyConfig): Authenticator {
       if (parsedExpiry !== undefined && !Number.isFinite(parsedExpiry)) {
         throw new Error("Invalid key expiration timestamp");
       }
-      keyIndex.set(key.id, {
+      const index = key.legacy ? legacyIndex : keyIndex;
+      index.set(key.legacy ? hex : key.id, {
         callerId,
         keyId: key.id,
         enabled,
@@ -147,12 +149,11 @@ export function createAuthenticator(config: NotifyConfig): Authenticator {
       }
       const token = headerMatch[1]!;
       const tokenMatch = token.match(TOKEN_PATTERN);
-      if (!tokenMatch) {
+      if (!tokenMatch && (!legacyIndex.size || !/^[A-Za-z0-9_-]{32,128}$/.test(token))) {
         return { ok: false, reason: "malformed_token" };
       }
-      const keyId = tokenMatch[1]!;
       const suppliedDigest = createHash("sha256").update(token, "utf8").digest();
-      const entry = keyIndex.get(keyId);
+      const entry = tokenMatch ? keyIndex.get(tokenMatch[1]!) : legacyIndex.get(suppliedDigest.toString("hex"));
       if (!entry) {
         timingSafeEqual(suppliedDigest, DUMMY_DIGEST);
         return { ok: false, reason: "unknown_key" };

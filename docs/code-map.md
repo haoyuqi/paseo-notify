@@ -34,6 +34,8 @@ The runtime also supports attachment storage and retrieval. The server validates
 
 [`server/config.ts`](../server/config.ts) reads `<daemon-home>/paseo-notify/config.json` and `<daemon-home>/paseo-notify/callers/<callerId>.json` using `O_NOFOLLOW` + `fstatSync` with strict duplicate-key rejection and sanitized error codes. Directories must be mode `0700` and config files `0600` or `0400`, owned by the daemon user.
 
+Unversioned v0.1.1 `tokens` files trigger migration in `loadConfig`. It validates the complete replacement, backs up the original as `config.v0.1.bak`, publishes caller files without overwriting and replaces the global config last. Authentication indexes migrated keys by digest and applies the same revocation, expiration and caller checks.
+
 | Config file / key | Description |
 | --- | --- |
 | `config.json` -> `schemaVersion` | Required integer `2`. Rejects legacy `schemaVersion: 1`, `socketPath`, and inline `callers`. |
@@ -46,6 +48,7 @@ SQLite migrates legacy databases transactionally, adding `tags` (`[]`), `resolve
 
 ## Verification
 
+- Extract `server` and `shared` from tag `v0.1.1` into a temporary subdirectory of the checkout. Run `node test/upgrade-v011.mjs <extracted-server-directory>` to exercise the old socket runtime, database migration and HTTP restart with isolated state and mock delivery.
 - `npm run check`, `npm test`, and `npm run test:e2e` cover typing, unit behavior, and integrated plugin behavior with synthetic inputs.
 - `bash test/run-isolated-daemon.sh` installs an unpacked `npm pack` artifact into a temporary daemon without the checkout's `node_modules`. It disables relay and runs `test/live-daemon.integration.mjs`.
 - [CI](../.github/workflows/ci.yml) runs on PRs, pushes to `main`, and merge-group events, and is callable by other workflows. [Daily full test](../.github/workflows/daily-full-test.yml) adds a check against the latest published Paseo CLI.

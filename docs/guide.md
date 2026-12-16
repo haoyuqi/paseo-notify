@@ -80,15 +80,11 @@ Each caller file supports `0`–`5` entries in `keys[]`, with optional `expiresA
 - Set `"enabled": false` in `callers/<callerId>.json` and reload to immediately reject all HTTP auth requests and block first-time Agent creation for that caller's events (existing conversations remain openable).
 - `<callerId>` (the filename stem) is the persistent event ownership identity in SQLite. Never recycle a deleted `<callerId>` for a different service.
 
-## Migrating from `schemaVersion: 1` (v0.1.x)
+## Migrating from v0.1.x
 
-`schemaVersion: 2` replaces the Unix socket and inline `callers` in `config.json` with the private HTTP listener and per-caller files:
+On first startup after an app update, the plugin recognizes the unversioned v0.1.1 `tokens` configuration and creates version 2 global and caller files. Skip the quick-start initialization. Caller IDs, retention and global conversation settings survive the upgrade. The database migration preserves events, attachments and linked conversations.
 
-1. Update `$PASEO_HOME/paseo-notify/config.json` (`0600` or `0400`):
-   - Set `"schemaVersion": 2`.
-   - Remove `socketPath` and inline `callers`.
-   - Optionally add `"listen": { "host": "127.0.0.1", "port": 6766 }` (default if omitted).
-2. Create `$PASEO_HOME/paseo-notify/callers/` with mode `0700`, and move each caller into `callers/<callerId>.json` (`0600` or `0400`) with `"schemaVersion": 2`. Preserve the exact `<callerId>` filename stem so existing event ownership is retained.
-3. Replace legacy plaintext tokens with structured tokens (`pn_<keyId>.<secret>`) and store only their `sha256:` hashes in `keys[]`.
-4. Update callers from `curl --unix-socket ...` to `http://127.0.0.1:6766/v1/notifications` (or your configured private `listen` address).
-5. Reload the plugin (`paseo plugin reload paseo-notify`). Existing `events.sqlite` databases migrate transactionally on startup while preserving timestamps, attachments, and conversation associations.
+- Remove the Unix socket option from scripts and use `http://127.0.0.1:6766/v1/notifications`. Keep the same Bearer token. Socket submissions stop working until scripts switch to HTTP.
+- Omit `source` or use the caller ID by default. Migrated callers retain attachment access and can use the global default conversation target when configured. Authorize additional projects, models and modes in caller policy.
+- Active files hold hashes only. The private backup `config.v0.1.bak` contains old plaintext tokens. Protect it and securely remove it after verifying the upgrade and rotating credentials.
+- Migration stops on invalid permissions, incompatible fields, conflicting caller files or a different existing backup. Preserve the original and resolve conflicts before retrying. Matching files from interrupted migrations are reused.

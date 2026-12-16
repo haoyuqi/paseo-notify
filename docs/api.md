@@ -4,7 +4,7 @@
 
 This document covers the complete `config.json` and `callers/<callerId>.json` schemas (`schemaVersion: 2`), caller authentication and authorization policies, declarative field mappings, HTTP endpoints, conversation override rules, attachment validation, and error codes for `paseo-notify`.
 
-For walkthroughs (Agent conversations, SSH/private-network submission, key rotation, and migrating from `schemaVersion: 1`), see the [User Guide](guide.md). For validated starter files, see [`examples/`](../examples/README.md).
+For walkthroughs (Agent conversations, SSH/private-network submission, key rotation, and migrating from v0.1.x), see the [User Guide](guide.md). For validated starter files, see [`examples/`](../examples/README.md).
 
 ## Configuration Layout (`schemaVersion: 2`)
 
@@ -21,7 +21,7 @@ $PASEO_HOME/paseo-notify/        # mode 0700, daemon user only
 - All directories must be owned by the daemon user with exact mode `0700` (no symlinks).
 - All config files (`config.json` and `callers/*.json`) are opened with `O_NOFOLLOW`, validated via `fstat`, must be regular files owned by the daemon user with exact mode `0600` or `0400`, and ≤ 64 KiB each (max 128 caller files).
 - Unknown keys, duplicate JSON keys (including escaped duplicates), `__proto__`, and unsupported `schemaVersion` values fail startup cleanly without leaking secrets.
-- **Migrating from `schemaVersion: 1`**: `socketPath` and inline `callers` in `config.json` are removed. Move each caller entry into `callers/<callerId>.json` with `"schemaVersion": 2` and preserve the exact `<callerId>` filename stem (caller IDs are persistent event ownership identities — never recycle a deleted caller ID for a different service).
+- Unversioned v0.1.1 `tokens` configurations migrate on startup. Never reuse deleted caller IDs.
 
 ### Global `config.json`
 
@@ -43,7 +43,7 @@ The filename stem `<callerId>` (lowercase `.json` required; matches `^[a-zA-Z0-9
 | --- | --- | --- | --- |
 | `schemaVersion` | `2` | *(required)* | Required integer `2`. |
 | `enabled` | `boolean` | `true` | When `false`, rejects all auth requests and blocks first-time Agent creation for this caller's events (existing conversations remain reusable). |
-| `keys` | `KeyConfig[]` | *(required)* | `0`–`5` keys for zero-downtime rotation: `{ id, tokenHash, expiresAt?, revokedAt? }`. `id` (`^[A-Za-z0-9_-]{4,32}$`) and `tokenHash` (`^sha256:[0-9a-f]{64}$`) must be globally unique across all caller files. |
+| `keys` | `KeyConfig[]` | *(required)* | `0`–`5` keys for zero-downtime rotation: `{ id, tokenHash, legacy?, expiresAt?, revokedAt? }`. `id` (`^[A-Za-z0-9_-]{4,32}$`) and `tokenHash` (`^sha256:[0-9a-f]{64}$`) must be globally unique across all caller files. |
 | `policy.allowedSources` | `string[]` | `[callerId]` | Non-empty deduplicated list of permitted `source` values. When `mapping.source` is unset, `allowedSources` must include `defaults.source ?? callerId`. |
 | `policy.allowAttachments` | `boolean` | `false` | Must be `true` to submit attachments in standard mode. |
 | `policy.maxSeverity` | `string` | `"critical"` | Maximum allowed severity (`info < warning < error < critical`). |
@@ -88,7 +88,7 @@ After editing `config.json` or `callers/*.json`, reload with `paseo plugin reloa
 
 All endpoints are served over HTTP/1.1 at `http://<listen.host>:<listen.port>` (default `http://127.0.0.1:6766`):
 
-- **Authentication**: single `Authorization: Bearer pn_<keyId>.<secret>` header (duplicate headers rejected).
+- **Authentication**: single `Authorization: Bearer pn_<keyId>.<secret>` header (duplicate headers rejected). Migrated keys marked `legacy: true` accept the original Bearer token. Omit this flag on new keys.
 - **Exact routes**: `POST /v1/notifications` and `GET /v1/notifications/<uuid>`. Query strings, absolute-form URLs, `Expect: 100-continue` (`417`), trailers, conflicting `Content-Length`/`Transfer-Encoding`, and `GET` bodies are rejected.
 - **Content type for `POST`**: single `Content-Type: application/json` (optional `charset=utf-8`), at most one `Content-Encoding: identity` (`415`), and either `Content-Length` or `Transfer-Encoding: chunked` (otherwise `411`).
 - **Tiered body size limits**: **256 KiB** for standard callers without `allowAttachments`, **512 KiB** for mapping callers, **12 MiB** for standard callers with `allowAttachments: true`.
