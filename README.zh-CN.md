@@ -22,8 +22,6 @@
 
 ## 安装
 
-**从 v0.1.1 更新**：首次启动会自动备份并迁移旧配置，原 Token 继续有效。请将上报脚本从 Unix Socket 切换到本机 HTTP，详见[升级说明](docs/guide.zh-CN.md)。
-
 `paseo-notify` 已上架官方 [Paseo 插件目录](https://paseo.sh/plugins/haoyuqi/notify)（ID：`haoyuqi/notify`），需要 **Paseo `>= 0.20.3`** 与 **Node.js `>= 22.18`**（由 Paseo 运行时提供）。
 
 > 请先以仅当前用户可访问的权限创建 `$PASEO_HOME/paseo-notify/config.json` 与 `$PASEO_HOME/paseo-notify/callers/` 下的调用方配置（见[快速开始](#快速开始)），插件启动时会严格校验配置。
@@ -128,7 +126,7 @@
 
 ## 文档
 
-- [使用指南](docs/guide.zh-CN.md) — Agent 会话配置、声明式 JSON 映射、SSH 与私网接入、密钥轮换以及从 v0.1.x 迁移
+- [使用指南](docs/guide.zh-CN.md) — Agent 会话配置、声明式 JSON 映射、SSH 与私网接入、密钥轮换以及配置迁移
 - [配置案例](examples/README.zh-CN.md) — 经自动化测试校验的 `config.json` 与 `callers/*.json` 模板
 - [配置与 API 参考](docs/api.zh-CN.md) — 完整字段规范、`mapping` 语法、HTTP 接口、附件编码、幂等重试、配额与错误码
 - [安全策略](SECURITY.md) — 隐私与推送/模型边界、支持版本与漏洞上报方式

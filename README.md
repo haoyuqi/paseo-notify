@@ -22,8 +22,6 @@ Your scripts and services submit JSON to a private HTTP endpoint (`127.0.0.1:676
 
 ## Installation
 
-**Updating from v0.1.1?** First startup backs up and migrates the configuration. Existing tokens still work. Switch submission scripts from Unix sockets to loopback HTTP as described in the [upgrade guide](docs/guide.md).
-
 `paseo-notify` is listed in the official [Paseo Plugin Directory](https://paseo.sh/plugins/haoyuqi/notify) as `haoyuqi/notify`. It requires **Paseo `>= 0.20.3`** and **Node.js `>= 22.18`** (provided by the Paseo runtime).
 
 > Create `$PASEO_HOME/paseo-notify/config.json` and caller files under `$PASEO_HOME/paseo-notify/callers/` with owner-only permissions first (see [Quick Start](#quick-start)), as the plugin validates its configuration on startup.
@@ -128,7 +126,7 @@ Your scripts and services submit JSON to a private HTTP endpoint (`127.0.0.1:676
 
 ## Documentation
 
-- [User Guide](docs/guide.md) — Agent conversations, declarative JSON mapping, SSH & private-network submission, key rotation, and migrating from v0.1.x
+- [User Guide](docs/guide.md) — Agent conversations, declarative JSON mapping, SSH & private-network submission, key rotation, and configuration migration
 - [Examples](examples/README.md) — test-validated `config.json` and `callers/*.json` starter files
 - [Configuration & API Reference](docs/api.md) — complete schemas, `mapping` syntax, HTTP endpoints, attachment encoding, retry semantics, quota, and error codes
 - [Security Policy](SECURITY.md) — privacy & push/model boundaries, supported versions, and vulnerability reporting
