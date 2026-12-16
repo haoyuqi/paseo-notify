@@ -4,7 +4,7 @@
 
 本文档介绍 `paseo-notify`（`schemaVersion: 2`）的 `config.json` 与 `callers/<callerId>.json` 完整配置格式、调用方认证与权限策略、声明式字段映射、HTTP 接口、会话覆盖规则、附件校验与错误码。
 
-常见场景与运维流程（Agent 会话、SSH/私网接入、密钥轮换、`schemaVersion: 1` 迁移）见[使用指南](guide.zh-CN.md)；经测试校验的配置模板见 [`examples/`](../examples/README.zh-CN.md)。
+常见场景与运维流程（Agent 会话、SSH/私网接入、密钥轮换、v0.1.x 迁移）见[使用指南](guide.zh-CN.md)；经测试校验的配置模板见 [`examples/`](../examples/README.zh-CN.md)。
 
 ## 配置目录结构（`schemaVersion: 2`）
 
@@ -21,7 +21,7 @@ $PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
 - 所有目录必须归 daemon 用户所有、非符号链接、精确权限 `0700`。
 - 所有配置文件（`config.json` 与 `callers/*.json`）使用 `O_NOFOLLOW` 打开并通过 `fstat` 校验：必须为普通文件、归 daemon 用户所有、精确权限 `0600` 或 `0400`、单文件 ≤ 64 KiB（最多 128 个调用方文件）。
 - 未知字段、重复 JSON 键（含转义重复键）、`__proto__` 及不支持的 `schemaVersion` 都会导致启动失败，且错误信息不泄露凭据或敏感路径。
-- **从 `schemaVersion: 1` 迁移**：已移除 `socketPath` 与 `config.json` 内联 `callers`。请将每个调用方拆分到 `callers/<callerId>.json` 并添加 `"schemaVersion": 2`，同时保持原 `<callerId>` 文件名不变（`callerId` 是持久的事件归属身份，切勿将已删除的 `callerId` 复用给其他服务）。
+- v0.1.1 无版本号的 `tokens` 配置在启动时自动迁移。请勿复用已删除的调用方 ID。
 
 ### 全局 `config.json`
 
@@ -43,7 +43,7 @@ $PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
 | --- | --- | --- | --- |
 | `schemaVersion` | `2` | *（必填）* | 必须为整数 `2`。 |
 | `enabled` | `boolean` | `true` | 为 `false` 时拒绝认证请求，并禁止为该调用方的历史事件首次创建 Agent（已有会话仍可复用）。 |
-| `keys` | `KeyConfig[]` | *（必填）* | `0`–`5` 个密钥，用于无停机轮换：`{ id, tokenHash, expiresAt?, revokedAt? }`。`id`（`^[A-Za-z0-9_-]{4,32}$`）与 `tokenHash`（`^sha256:[0-9a-f]{64}$`）在所有调用方文件中必须全局唯一。 |
+| `keys` | `KeyConfig[]` | *（必填）* | `0`–`5` 个密钥，用于无停机轮换：`{ id, tokenHash, legacy?, expiresAt?, revokedAt? }`。`id`（`^[A-Za-z0-9_-]{4,32}$`）与 `tokenHash`（`^sha256:[0-9a-f]{64}$`）在所有调用方文件中必须全局唯一。 |
 | `policy.allowedSources` | `string[]` | `[callerId]` | 允许的 `source` 列表。未配置 `mapping.source` 时，必须包含 `defaults.source ?? callerId`。 |
 | `policy.allowAttachments` | `boolean` | `false` | 仅设为 `true` 时允许标准模式提交附件。 |
 | `policy.maxSeverity` | `string` | `"critical"` | 允许的最高严重级别（`info < warning < error < critical`）。 |
@@ -88,7 +88,7 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 
 所有接口均通过 HTTP/1.1 暴露在 `http://<listen.host>:<listen.port>`（默认 `http://127.0.0.1:6766`）：
 
-- **认证**：单个 `Authorization: Bearer pn_<keyId>.<secret>` 请求头（拒绝重复头）。
+- **认证**：单个 `Authorization: Bearer pn_<keyId>.<secret>` 请求头（拒绝重复头）。 迁移生成的 `legacy: true` 密钥接受原 Bearer Token。新密钥请省略该标记。
 - **精确路由**：`POST /v1/notifications` 与 `GET /v1/notifications/<uuid>`。拒绝查询参数、绝对 URL、`Expect: 100-continue`（`417`）、trailer、冲突的 `Content-Length`/`Transfer-Encoding` 以及带 body 的 `GET`。
 - **`POST` 内容类型**：单个 `Content-Type: application/json`（可选 `charset=utf-8`）、至多一个 `Content-Encoding: identity`（否则 `415`），且须提供 `Content-Length` 或 `Transfer-Encoding: chunked`（否则 `411`）。
 - **分级请求体上限**：无附件权限的标准调用方 **256 KiB**、映射调用方 **512 KiB**、允许附件的标准调用方 **12 MiB**。

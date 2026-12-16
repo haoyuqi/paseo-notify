@@ -126,7 +126,7 @@
 
 ## 文档
 
-- [使用指南](docs/guide.zh-CN.md) — Agent 会话配置、声明式 JSON 映射、SSH 与私网接入、密钥轮换以及从 `schemaVersion: 1` 迁移
+- [使用指南](docs/guide.zh-CN.md) — Agent 会话配置、声明式 JSON 映射、SSH 与私网接入、密钥轮换以及配置迁移
 - [配置案例](examples/README.zh-CN.md) — 经自动化测试校验的 `config.json` 与 `callers/*.json` 模板
 - [配置与 API 参考](docs/api.zh-CN.md) — 完整字段规范、`mapping` 语法、HTTP 接口、附件编码、幂等重试、配额与错误码
 - [安全策略](SECURITY.md) — 隐私与推送/模型边界、支持版本与漏洞上报方式

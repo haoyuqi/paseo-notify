@@ -80,15 +80,11 @@ EOF
 - 将 `callers/<callerId>.json` 中的 `"enabled"` 设为 `false` 并重载，会立即拒绝该调用方的所有 HTTP 认证请求，并禁止为其历史事件首次创建 Agent（已有会话仍可打开）。
 - 文件名主干 `<callerId>` 是 SQLite 中持久的事件归属身份，切勿将已删除的 `<callerId>` 复用给其他服务。
 
-## 从 `schemaVersion: 1`（v0.1.x）迁移
+## 从 v0.1.x 迁移
 
-`schemaVersion: 2` 移除了 Unix socket 与 `config.json` 内联 `callers`，改为私网 HTTP 入口与按调用方拆分文件：
+在 App 更新后，插件首次启动会识别 v0.1.1 无版本号的 `tokens` 配置，自动生成版本 2 的全局配置和各调用方文件。无需执行快速开始中的初始化命令。插件保留调用方 ID、保留天数和全局会话设置。数据库会自动迁移，保留历史事件、附件和已关联会话。
 
-1. 更新 `$PASEO_HOME/paseo-notify/config.json`（权限 `0600` 或 `0400`）：
-   - 将 `"schemaVersion"` 设为 `2`。
-   - 移除 `socketPath` 与内联 `callers`。
-   - 按需配置 `"listen": { "host": "127.0.0.1", "port": 6766 }`（省略即使用该默认值）。
-2. 创建权限为 `0700` 的 `$PASEO_HOME/paseo-notify/callers/` 目录，将每个调用方拆分到 `callers/<callerId>.json`（权限 `0600` 或 `0400`）并添加 `"schemaVersion": 2`，保持原 `<callerId>` 文件名不变以保留历史事件归属。
-3. 将旧版明文 Token 替换为结构化 Token（`pn_<keyId>.<secret>`），并在 `keys[]` 中仅保存其 `sha256:` 哈希。
-4. 将上报命令从 `curl --unix-socket ...` 改为 `http://127.0.0.1:6766/v1/notifications`（或自定义的私网监听地址）。
-5. 执行 `paseo plugin reload paseo-notify`。现有 `events.sqlite` 会在启动时以事务方式自动迁移，保留原有时间戳、附件与会话关联。
+- 将脚本中的 Unix Socket 选项移除，改用 `http://127.0.0.1:6766/v1/notifications`。原 Bearer Token 继续有效。切换前旧脚本无法上报。
+- 迁移后默认只允许与调用方 ID 同名的 `source`，也可省略该字段。附件保持启用。有全局默认会话时可使用该目标，其他项目、模型和模式需在调用方策略中显式授权。
+- 生效配置仅保存哈希。私密备份 `config.v0.1.bak` 含旧明文 Token，请妥善保管，验证升级并完成密钥轮换后安全移除。
+- 若新版权限或字段校验失败、调用方文件冲突或已有不同备份，插件会停止迁移。请保留原配置，检查冲突后重试。已写入且内容一致的调用方文件可直接复用。

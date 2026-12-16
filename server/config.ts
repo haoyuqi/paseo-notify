@@ -1,3 +1,6 @@
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { linkSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
@@ -45,6 +48,7 @@ const isoDatetimeWithOffset = z.iso.datetime({ offset: true });
 
 const keySchema = z.strictObject({
   id: z.string().regex(keyIdPattern),
+  legacy: z.literal(true).optional(),
   tokenHash: z.string().regex(tokenHashPattern),
   expiresAt: isoDatetimeWithOffset.optional(),
   revokedAt: isoDatetimeWithOffset.optional(),
@@ -141,6 +145,7 @@ export interface NotifyConfig {
 }
 
 export type ConfigErrorCode =
+  | "CONFIG_MIGRATION_FAILED"
   | "CONFIG_NOT_FOUND"
   | "CONFIG_INSECURE_PERMISSIONS"
   | "CONFIG_INVALID_JSON"
@@ -716,6 +721,67 @@ function readPrivateJsonFile(filePath: string, errorLabel: string): unknown {
   }
 }
 
+const legacySchema = globalConfigSchema.omit({ schemaVersion: true, listen: true }).extend({
+  tokens: z.record(z.string().regex(callerIdPattern), z.string().regex(/^[A-Za-z0-9_-]{32,128}$/)),
+  socketPath: z.string().refine(isAbsolute).optional(),
+});
+
+function migrateLegacy(directory: string, raw: unknown, existing: Record<string, unknown>): NotifyConfig {
+  const fail = () => new ConfigError([{ code: "CONFIG_MIGRATION_FAILED", path: "config.json" }]);
+  const parsed = legacySchema.safeParse(raw);
+  if (!parsed.success) throw fail();
+  const { tokens, socketPath: _socketPath, ...settings } = parsed.data;
+  const global = { schemaVersion: CURRENT_SCHEMA_VERSION, ...settings };
+  const callers: Record<string, CallerFileConfig> = Object.create(null);
+  for (const [id, token] of Object.entries(tokens)) {
+    if (id.startsWith(".")) throw fail(); // Hidden caller files are ignored on reload.
+    callers[id] = {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      keys: [{
+        id: "legacy_" + createHash("sha256").update(id).digest("hex").slice(0, 20),
+        legacy: true,
+        tokenHash: "sha256:" + createHash("sha256").update(token).digest("hex"),
+      }],
+      policy: { allowAttachments: true, conversation: { enabled: !!settings.conversation } },
+    };
+  }
+  const config = parseNotifyConfig(global, callers);
+  // Only resume an interrupted migration if every published caller still matches.
+  for (const [id, file] of Object.entries(existing)) {
+    if (!isDeepStrictEqual(file, callers[id])) throw fail();
+  }
+
+  const source = join(directory, "config.json");
+  const backup = join(directory, "config.v0.1.bak");
+  const destination = join(directory, "callers");
+  const temporary = join(directory, ".migration-" + randomUUID());
+  try {
+    try {
+      linkSync(source, backup);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const original = lstatSync(source);
+      const saved = lstatSync(backup);
+      if (original.dev !== saved.dev || original.ino !== saved.ino) throw fail();
+    }
+    mkdirSync(destination, { recursive: true, mode: 0o700 });
+    requirePrivateDirectory(destination, "callers");
+    // Publish complete files only. The old config remains authoritative until rename.
+    for (const [id, caller] of Object.entries(callers)) {
+      if (Object.hasOwn(existing, id)) continue;
+      writeFileSync(temporary, JSON.stringify(caller), { flag: "wx", mode: 0o600, flush: true });
+      linkSync(temporary, join(destination, id + ".json"));
+      unlinkSync(temporary);
+    }
+    writeFileSync(temporary, JSON.stringify(global), { flag: "wx", mode: 0o600, flush: true });
+    renameSync(temporary, source);
+  } catch {
+    try { unlinkSync(temporary); } catch { /* No staged file. */ }
+    throw fail();
+  }
+  return config;
+}
+
 export function loadConfig(directory: string): NotifyConfig {
   requirePrivateDirectory(directory, "state-directory");
   const rawGlobal = readPrivateJsonFile(join(directory, "config.json"), "config.json");
@@ -758,5 +824,9 @@ export function loadConfig(directory: string): NotifyConfig {
     }
   }
 
+  if (rawGlobal && typeof rawGlobal === "object" && !Object.hasOwn(rawGlobal, "schemaVersion")
+    && Object.hasOwn(rawGlobal, "tokens")) {
+    return migrateLegacy(directory, rawGlobal, rawCallers);
+  }
   return parseNotifyConfig(rawGlobal, rawCallers);
 }

@@ -126,7 +126,7 @@ Your scripts and services submit JSON to a private HTTP endpoint (`127.0.0.1:676
 
 ## Documentation
 
-- [User Guide](docs/guide.md) — Agent conversations, declarative JSON mapping, SSH & private-network submission, key rotation, and migrating from `schemaVersion: 1`
+- [User Guide](docs/guide.md) — Agent conversations, declarative JSON mapping, SSH & private-network submission, key rotation, and configuration migration
 - [Examples](examples/README.md) — test-validated `config.json` and `callers/*.json` starter files
 - [Configuration & API Reference](docs/api.md) — complete schemas, `mapping` syntax, HTTP endpoints, attachment encoding, retry semantics, quota, and error codes
 - [Security Policy](SECURITY.md) — privacy & push/model boundaries, supported versions, and vulnerability reporting
