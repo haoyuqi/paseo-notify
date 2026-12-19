@@ -66,6 +66,7 @@ const callerPolicySchema = z.strictObject({
   allowAttachments: z.boolean().optional(),
   maxSeverity: z.enum(SEVERITY_VALUES).optional(),
   requireSensitive: z.boolean().optional(),
+  allowSilentCritical: z.boolean().optional(),
   conversation: callerConversationPolicySchema.optional(),
 });
 
@@ -80,6 +81,7 @@ const callerDefaultsSchema = z.strictObject({
   source: sourceString.optional(),
   severity: z.enum(SEVERITY_VALUES).optional(),
   sensitive: z.boolean().optional(),
+  silent: z.boolean().optional(),
   tags: z.array(tagString).max(MAX_TAGS).optional(),
   clickBehavior: z.enum(["details", "conversation"]).optional(),
   conversation: callerDefaultsConversationSchema.optional(),
@@ -207,6 +209,7 @@ const SAFE_NESTED_KEYS = new Set([
   "allowAttachments",
   "maxSeverity",
   "requireSensitive",
+  "allowSilentCritical",
   "conversation",
   "allowedProjects",
   "allowedModels",
@@ -215,6 +218,7 @@ const SAFE_NESTED_KEYS = new Set([
   "source",
   "severity",
   "sensitive",
+  "silent",
   "tags",
   "clickBehavior",
   "prompt",

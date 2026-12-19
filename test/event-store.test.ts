@@ -298,6 +298,7 @@ test('legacy queued rows migrate to failed while accepted and opened records sur
     try {
       const failed = store.get('legacy-owner', '00000000-0000-4000-8000-000000000001');
       assert.equal(failed?.status, 'failed');
+      assert.equal(failed?.silent, false);
       assert.equal(failed?.createdAt, '2026-01-01T00:00:00.000Z');
 
       const accepted = store.get('legacy-owner', '00000000-0000-4000-8000-000000000002');
