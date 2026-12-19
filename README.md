@@ -15,10 +15,10 @@ Your scripts and services submit JSON to a private HTTP endpoint (`127.0.0.1:676
 
 - **Unified private HTTP entry**: Submit events over HTTP (`127.0.0.1:6766` by default) with per-caller SHA-256 hashed keys (`pn_<keyId>.<secret>`), multi-key rotation, least-privilege policies, ingress throttling, and tiered body limits.
 - **Per-caller config, defaults & declarative JSON mapping**: Each caller lives in `$PASEO_HOME/paseo-notify/callers/<callerId>.json`. Send minimal JSON (`{ "title": "...", "body": "..." }`) with server-side defaults, or map non-standard webhook JSON declaratively without custom code.
+- **Silent delivery**: Set `silent: true` for Inbox-only notifications with the usual unread badge and quota.
 - **Rate limits & idempotent retries**: Separate HTTP ingress limits and notification delivery quotas, bounded storage backlog caps, and caller-scoped `eventKey` idempotency with no background retry queue.
 - **Confirmation-gated Agent conversations**: Open the Notification Details screen by default (`details`), or prompt for confirmation before starting a Paseo Agent (`conversation`) seeded with server-side instructions and JSON-framed event data — reusing the same conversation across phone and desktop.
 - **Privacy-first host storage & attachments**: Full event bodies and up to 2 PNG, JPEG, or PDF attachments (4 MiB max each) stay in an owner-only directory on your host. Use `sensitive: true` or `policy.requireSensitive: true` for generic push previews.
-- **Silent delivery**: Set `silent: true` for Inbox-only notifications with the usual unread badge and quota.
 - **In-app Notification Inbox & tap-failure recovery**: Browse retained notifications inside Paseo via the **Paseo Notify** sidebar entry (with live unread badge) or desktop Command Center, filter by read status (`Unread` / `All`) and severity (`critical` / `error` / `warning` / `info`), mark all read from the All levels view or flag an opened notification unread for later, and automatically recover when tapping an OS push while offline or reconnecting.
 - **Durable SQLite state & automatic retention**: Survives daemon restarts and automatically purges expired daemon-accepted events and unreferenced attachments (default: 30 days).
 
