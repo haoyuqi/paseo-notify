@@ -6,6 +6,10 @@ on:
   pull_request:
   merge_group:
   workflow_call:
+    inputs:
+      include_mobile:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -63,6 +67,8 @@ jobs:
 
   clients:
     uses: ./.github/workflows/client-e2e.yml
+    with:
+      include_mobile: ${{ inputs.include_mobile || false }}
 
   ci-result:
     name: CI result

@@ -2,6 +2,10 @@ name: Paseo clients
 
 on:
   workflow_call:
+    inputs:
+      include_mobile:
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -15,7 +19,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        client: [web, desktop, android, ios]
+        client: >-
+          ${{ fromJSON((inputs.include_mobile || github.event_name == 'workflow_dispatch')
+            && '["web","desktop","android","ios"]' || '["web","desktop"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
