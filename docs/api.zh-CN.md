@@ -47,10 +47,12 @@ $PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
 | `policy.allowedSources` | `string[]` | `[callerId]` | 允许的 `source` 列表。未配置 `mapping.source` 时，必须包含 `defaults.source ?? callerId`。 |
 | `policy.allowAttachments` | `boolean` | `false` | 仅设为 `true` 时允许标准模式提交附件。 |
 | `policy.maxSeverity` | `string` | `"critical"` | 允许的最高严重级别（`info < warning < error < critical`）。 |
+| `policy.allowSilentCritical` | `boolean` | `false` | 允许静默投递 `critical` 通知，否则返回 403。 |
 | `policy.requireSensitive` | `boolean` | `false` | 强制所有上报与失败重试升级为 `sensitive: true`。建议第三方 Webhook 均设为 `true`。 |
 | `policy.conversation` | `object` | `{ enabled: false }` | `{ enabled, allowedProjects?, allowedModels?, allowedModeIds? }`。 |
 | `defaults.source` | `string` | `callerId` | 默认 `source`，必须位于 `policy.allowedSources` 中。 |
 | `defaults.severity` | `string` | `"info"` | 默认严重级别，不得超过 `policy.maxSeverity`。 |
+| `defaults.silent` | `boolean` | `false` | 标准和映射事件的静默投递默认值。标准请求可显式覆盖。 |
 | `defaults.sensitive` | `boolean` | `false` | 默认敏感标记（非强制策略；强制隐私请使用 `policy.requireSensitive: true`）。 |
 | `defaults.clickBehavior` | `string` | `"details"` | 默认 `"details"` 或 `"conversation"`（设为 `"conversation"` 需开启 `policy.conversation.enabled`）。 |
 | `defaults.conversation` | `object` | *（无）* | 默认会话目标 `{ project?, provider?, modeId?, thinkingOptionId? }`，在 `clickBehavior === "conversation"` 时合并（启动时校验策略）。 |
@@ -110,6 +112,7 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 | `source` | `string` | 否 | 去首尾空白后 1–128 字符，无控制字符。默认取 `defaults.source ?? callerId`，须位于 `policy.allowedSources`。 |
 | `severity` | `string` | 否 | `info` / `warning` / `error` / `critical`，默认 `defaults.severity ?? "info"`，受 `policy.maxSeverity` 限制。 |
 | `occurredAt` | `string` | 否 | 带时区偏移的 ISO 8601 时间字符串，默认服务端接收时间。 |
+| `silent` | `boolean` | 否 | 仅投递到收件箱，返回 `accepted` 并计为未读，不发送系统推送。照常计入配额和保留期限。重试沿用首次保存的投递模式。 |
 | `sensitive` | `boolean` | 否 | 默认 `defaults.sensitive ?? false`；启用 `policy.requireSensitive: true` 时强制升级为 `true`。 |
 | `clickBehavior` | `string` | 否 | `details` 或 `conversation`，默认 `defaults.clickBehavior ?? "details"`。 |
 | `conversation` | `object` | 否 | 仅当生效 `clickBehavior` 为 `conversation` 时可用。可选键：`project`、`provider`、`modeId`、`thinkingOptionId`（与 `defaults.conversation` 合并；切换 `provider` 时丢弃默认 provider 的 `modeId`/`thinkingOptionId`）。 |
@@ -158,7 +161,7 @@ B64="$(base64 -w 0 report.png)" # macOS：base64 -i report.png | tr -d '\n'
 | `400` | `invalid_conversation_options` | 未授权的全局会话选项、目录不存在，或在 `details` 模式下传入 `conversation`。 |
 | `400` | `invalid_attachment` | 不支持的 MIME、解码超过 4 MiB 或文件魔数不匹配。 |
 | `401` | *（省略）* | 凭据缺失、重复、无效、过期、已吊销或调用方已禁用（含 `WWW-Authenticate: Bearer`）。 |
-| `403` | `forbidden_source` / `forbidden_severity` / `forbidden_attachment` / `forbidden_conversation` | 已认证调用方超出其 `policy` 权限。 |
+| `403` | `forbidden_source` / `forbidden_severity` / `forbidden_silent_critical` / `forbidden_attachment` / `forbidden_conversation` | 已认证调用方超出其 `policy` 权限。 |
 | `404` | *（省略）* | 未知路由或通知 ID 不存在/不属于当前调用方。 |
 | `405` | *（省略）* | 不支持的 HTTP 方法（含 `Allow` 头）。 |
 | `411` | `length_required` | `POST` 同时缺少 `Content-Length` 与 `Transfer-Encoding: chunked`。 |
