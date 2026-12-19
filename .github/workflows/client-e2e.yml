@@ -75,16 +75,38 @@ jobs:
             adb install -g "$RUNNER_TEMP/paseo.apk"
             bash test/run-isolated-daemon.sh android
 
-      - name: Check out Paseo v0.20.3 for the iOS simulator
+      - name: Look up the simulator app
         if: matrix.client == 'ios'
+        id: simulator
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/Paseo.app
+          key: paseo-ios-${{ runner.arch }}-8fab148489763598fcc7fbf32ec7c0b035861592-${{ hashFiles('test/clients/build-ios.sh') }}
+      - name: Check out Paseo v0.20.3 for the iOS simulator
+        if: matrix.client == 'ios' && steps.simulator.outputs.cache-hit != 'true'
         uses: actions/checkout@v4
         with:
           repository: getpaseo/paseo
           ref: 8fab148489763598fcc7fbf32ec7c0b035861592
           path: .paseo-client
           persist-credentials: false
-      - name: Build and test the iOS app
+      - name: Build the iOS application
+        if: matrix.client == 'ios' && steps.simulator.outputs.cache-hit != 'true'
+        run: bash test/clients/build-ios.sh
+      - name: Cache the simulator application
+        if: matrix.client == 'ios' && steps.simulator.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/Paseo.app
+          key: ${{ steps.simulator.outputs.cache-primary-key }}
+      - name: Boot iPhone and install Paseo
         if: matrix.client == 'ios'
         run: |
-          bash test/clients/build-ios.sh
-          bash test/run-isolated-daemon.sh ios
+          device=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          test "$device" != null
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$RUNNER_TEMP/Paseo.app"
+      - name: Verify the iPhone inbox
+        if: matrix.client == 'ios'
+        run: bash test/run-isolated-daemon.sh ios
