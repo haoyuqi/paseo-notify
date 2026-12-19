@@ -47,10 +47,12 @@ The filename stem `<callerId>` (lowercase `.json` required; matches `^[a-zA-Z0-9
 | `policy.allowedSources` | `string[]` | `[callerId]` | Non-empty deduplicated list of permitted `source` values. When `mapping.source` is unset, `allowedSources` must include `defaults.source ?? callerId`. |
 | `policy.allowAttachments` | `boolean` | `false` | Must be `true` to submit attachments in standard mode. |
 | `policy.maxSeverity` | `string` | `"critical"` | Maximum allowed severity (`info < warning < error < critical`). |
+| `policy.allowSilentCritical` | `boolean` | `false` | Permit silent `critical` notifications. Otherwise these return 403. |
 | `policy.requireSensitive` | `boolean` | `false` | Forces `sensitive: true` on all submissions and failed-event retries (monotonic upgrade). Recommended `true` for third-party webhooks. |
 | `policy.conversation` | `object` | `{ enabled: false }` | `{ enabled, allowedProjects?, allowedModels?, allowedModeIds? }`. |
 | `defaults.source` | `string` | `callerId` | Default `source` when omitted by request or mapping. Must be in `policy.allowedSources`. |
 | `defaults.severity` | `string` | `"info"` | Default `severity`. Must not exceed `policy.maxSeverity`. |
+| `defaults.silent` | `boolean` | `false` | Default for standard and mapped events. Explicit standard request values override this. |
 | `defaults.sensitive` | `boolean` | `false` | Default `sensitive` flag (not enforcement — use `policy.requireSensitive: true` to enforce). |
 | `defaults.clickBehavior` | `string` | `"details"` | Default `"details"` or `"conversation"` (`"conversation"` requires `policy.conversation.enabled: true`). |
 | `defaults.conversation` | `object` | *(none)* | Default `{ project?, provider?, modeId?, thinkingOptionId? }` merged when `clickBehavior === "conversation"` (requires `policy.conversation.enabled: true` and must pass policy validation at startup). |
@@ -110,6 +112,7 @@ Unknown keys and duplicate JSON keys are rejected.
 | `source` | `string` | No | Trimmed, 1–128 chars, no control chars. Defaults to `defaults.source ?? callerId`; must be in `policy.allowedSources`. |
 | `severity` | `string` | No | `"info"`, `"warning"`, `"error"`, or `"critical"`. Defaults to `defaults.severity ?? "info"`. Bounded by `policy.maxSeverity`. |
 | `occurredAt` | `string` | No | ISO 8601 datetime with timezone offset. Defaults to server receive time. |
+| `silent` | `boolean` | No | Accept as unread in the Inbox without a system push. Normal quotas and retention apply. Retries keep the original stored mode. |
 | `sensitive` | `boolean` | No | Defaults to `defaults.sensitive ?? false`; monotonically upgraded when `policy.requireSensitive: true`. |
 | `clickBehavior` | `string` | No | `"details"` or `"conversation"`. Defaults to `defaults.clickBehavior ?? "details"`. |
 | `conversation` | `object` | No | Only valid when effective `clickBehavior` is `"conversation"`. Optional keys: `project`, `provider`, `modeId`, `thinkingOptionId` (merged with `defaults.conversation`; changing `provider` drops default provider's `modeId`/`thinkingOptionId`). |
@@ -158,7 +161,7 @@ Look up a notification owned by the authenticated caller. Returns `200 OK` with 
 | `400` | `invalid_conversation_options` | Disallowed global option, nonexistent `cwd`, or `conversation` provided with `clickBehavior: "details"`. |
 | `400` | `invalid_attachment` | Unsupported MIME type, decoded size > 4 MiB, or magic bytes mismatch. |
 | `401` | *(omitted)* | Missing, duplicate, invalid, expired, or revoked credential, or caller disabled (`WWW-Authenticate: Bearer`). |
-| `403` | `forbidden_source` / `forbidden_severity` / `forbidden_attachment` / `forbidden_conversation` | Authenticated caller is not authorized by its `policy`. |
+| `403` | `forbidden_source` / `forbidden_severity` / `forbidden_silent_critical` / `forbidden_attachment` / `forbidden_conversation` | Authenticated caller is not authorized by its `policy`. |
 | `404` | *(omitted)* | Unknown route or notification ID not found for this caller. |
 | `405` | *(omitted)* | Unsupported HTTP method (`Allow` header included). |
 | `411` | `length_required` | `POST` missing both `Content-Length` and `Transfer-Encoding: chunked`. |
