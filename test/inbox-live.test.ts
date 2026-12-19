@@ -32,8 +32,9 @@ test("refresh preserves the previous tail across insertions, removal and equal t
     const start = cursor ? current.findIndex(item => item.id === cursor.id) + 1 : 0;
     const items = current.slice(start, start + limit);
     const nextCursor = start + limit < current.length ? { inboxAt, id: items.at(-1)!.id } : null;
-    return { items, nextCursor, summary };
+    return { items, nextCursor, summary, sources: cursor ? undefined : ["fixture"] };
   }, () => true);
+  assert.deepEqual(page?.sources, ["fixture"]);
   assert.deepEqual(page?.items, current.slice(0, -20));
   assert.deepEqual(page?.nextCursor, { inboxAt, id: row(21).id });
 });

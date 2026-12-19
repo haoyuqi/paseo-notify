@@ -19,6 +19,7 @@ export async function refreshInboxPages(
   const depth = Math.max(30, previous.length);
   const items: Page["items"] = [];
   let cursor: Cursor | undefined;
+  let sources: Page["sources"];
   let summary: Page["summary"] | undefined;
   while (isCurrent()) {
     const limit = Math.min(100, depth > items.length ? depth - items.length : 30);
@@ -27,16 +28,17 @@ export async function refreshInboxPages(
     if (summary && !sameRevision(summary, page.summary)) {
       throw new Error("Inbox changed during refresh");
     }
+    sources ??= page.sources;
     summary = page.summary;
     for (const item of page.items) {
       items.push(item);
       if (items.length >= depth && (!tail || item.inboxAt < tail.inboxAt ||
         (item.inboxAt === tail.inboxAt && item.id <= tail.id))) {
         const hasMore = page.nextCursor || item !== page.items.at(-1);
-        return { ...page, items, nextCursor: hasMore ? { inboxAt: item.inboxAt, id: item.id } : null };
+        return { ...page, ...(sources && { sources }), items, nextCursor: hasMore ? { inboxAt: item.inboxAt, id: item.id } : null };
       }
     }
-    if (!page.nextCursor) return { ...page, items };
+    if (!page.nextCursor) return { ...page, ...(sources && { sources }), items };
     cursor = page.nextCursor;
   }
   return null;

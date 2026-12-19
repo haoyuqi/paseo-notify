@@ -99,16 +99,27 @@ export const eventDetailV2Rpc = defineRpc({
   ]),
 });
 
+export const MAX_INBOX_QUERY = 128;
+
+export const inboxFilterShape = {
+  filter: z.enum(["all", "unread"]).default("all"),
+  severity: severitySchema.optional(),
+  source: z.string().min(1).max(128).regex(/^[^\u0000-\u001f\u007f]+$/u)
+    .refine((value) => value === value.trim()).optional(),
+  query: z.string().max(MAX_INBOX_QUERY).regex(/^[^\u0000-\u001f\u007f]+$/u).trim().min(1).optional(),
+};
+
 export const eventListRpc = defineRpc({
   name: "event.list",
   input: z.strictObject({
-    filter: z.enum(["all", "unread"]).default("all"),
-    severity: severitySchema.optional(),
+    ...inboxFilterShape,
+    includeSources: z.boolean().optional(),
     limit: z.number().int().min(1).max(100).default(30),
     cursor: inboxCursorSchema.optional(),
   }),
   output: z.strictObject({
     items: z.array(inboxItemSchema),
+    sources: z.array(z.string()).optional(),
     nextCursor: inboxCursorSchema.nullable(),
     summary: inboxSnapshotSchema,
   }),
