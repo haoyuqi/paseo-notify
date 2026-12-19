@@ -275,7 +275,7 @@ export class EventStore {
         id,
         source,
         title,
-        substr(body, 1, 160) AS body_preview,
+        CASE WHEN sensitive = 0 THEN substr(body, 1, 160) ELSE '' END AS body_preview,
         severity,
         occurred_at,
         created_at,
