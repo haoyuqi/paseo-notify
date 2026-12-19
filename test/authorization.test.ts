@@ -181,6 +181,9 @@ test("authorizeConversationStart fails closed when snapshotted operator prompt i
       resolvedConversationTarget: { cwd, provider: "example/default", modeId: "plan" },
       conversationPrompt: "Check logs first.",
       explicitEventKey: true,
+      unread: true,
+      inboxVersion: 0,
+      inboxAt: "2026-01-01T00:00:00Z",
     };
 
     assert.ok(authorizeConversationStart(configWithPrompt, stored));

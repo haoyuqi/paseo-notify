@@ -1,0 +1,250 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { dayBucketKey, mergeInboxPages, reconcileInboxSnapshot, relativeTimeParts } from "../client/inbox-state.ts";
+import { EventStore, type NewEvent } from "../server/event-store.ts";
+import { InboxCoordinator, type InboxSnapshot } from "../server/inbox.ts";
+
+function makeEvent(key: string, overrides: Partial<NewEvent> = {}): NewEvent {
+  return {
+    ownerId: "ops",
+    idempotencyKey: key,
+    source: "monitor",
+    title: `Alert ${key}`,
+    body: `Body for ${key}`,
+    severity: "info",
+    occurredAt: "2026-12-18T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function withStore(run: (store: EventStore, dbPath: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "paseo-inbox-test-"));
+  const dbPath = join(dir, "events.sqlite");
+  const store = new EventStore(dbPath);
+  try {
+    run(store, dbPath);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("inbox excludes failed rows, filters by read status and severity, and paginates stably on equal timestamps", () => {
+  withStore((store, dbPath) => {
+    const failed = store.submit(makeEvent("failed-1", { severity: "critical" }));
+    const e1 = store.submit(makeEvent("e1", { severity: "critical", body: "x".repeat(200) }));
+    const e2 = store.submit(makeEvent("e2", { severity: "error" }));
+    const e3 = store.submit(makeEvent("e3", { severity: "warning" }));
+    const e4 = store.submit(makeEvent("e4", { severity: "info" }));
+
+    store.markAccepted("ops", e1.id);
+    store.markAccepted("ops", e2.id);
+    store.markAccepted("ops", e3.id);
+    store.markAccepted("ops", e4.id);
+    store.markOpened("ops", e4.id);
+
+    // Force identical inbox_at on e1/e2/e3 to verify UUID tie-breaking in keyset pagination.
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.prepare("UPDATE events SET inbox_at = ? WHERE id IN (?, ?, ?)").run(
+        "2026-12-18T12:00:00.000Z",
+        e1.id,
+        e2.id,
+        e3.id,
+      );
+      db.prepare("UPDATE events SET inbox_at = ? WHERE id = ?").run("2026-12-18T11:00:00.000Z", e4.id);
+    } finally {
+      db.close();
+    }
+
+    assert.deepEqual(store.inboxCounts(), { unreadCount: 3, hasCriticalUnread: true });
+
+    const page1 = store.listInbox({ filter: "unread", limit: 2 });
+    assert.equal(page1.items.length, 2);
+    assert.ok(page1.nextCursor);
+
+    const page2 = store.listInbox({ filter: "unread", limit: 2, cursor: page1.nextCursor });
+    assert.equal(page2.items.length, 1);
+    assert.equal(page2.nextCursor, null);
+
+    const unreadIds = [...page1.items, ...page2.items].map((i) => i.id).sort();
+    assert.deepEqual(unreadIds, [e1.id, e2.id, e3.id].sort());
+    assert.ok(!unreadIds.includes(failed.id));
+
+    const critOnly = store.listInbox({ filter: "all", severity: "critical", limit: 10 });
+    assert.equal(critOnly.items.length, 1);
+    assert.equal(critOnly.items[0]?.id, e1.id);
+    assert.equal(critOnly.items[0]?.bodyPreview.length, 160);
+  });
+});
+
+test("markAllRead does not fabricate opened_at and markUnread preserves lifecycle and retention semantics", () => {
+  withStore((store, dbPath) => {
+    const accepted = store.submit(makeEvent("acc-1", { severity: "critical" }));
+    store.markAccepted("ops", accepted.id);
+
+    const lostAckOneShot = store.submit(makeEvent("oneshot-1", { explicitEventKey: false }));
+    store.markOpened("ops", lostAckOneShot.id);
+
+    assert.deepEqual(store.inboxCounts(), { unreadCount: 1, hasCriticalUnread: true });
+
+    // Mark all read clears unread without mutating status or opened_at
+    assert.equal(store.markAllRead(), 1);
+    assert.deepEqual(store.inboxCounts(), { unreadCount: 0, hasCriticalUnread: false });
+    const afterBulk = store.getById(accepted.id);
+    assert.equal(afterBulk?.status, "accepted");
+    assert.equal(afterBulk?.openedAt, null);
+    assert.equal(afterBulk?.unread, false);
+
+    // Mark unread on opened one-shot with null accepted_at preserves status='opened' and bumps inbox_version
+    const marked = store.markUnread(lostAckOneShot.id);
+    assert.equal(marked?.status, "opened");
+    assert.equal(marked?.acceptedAt, null);
+    assert.ok(marked?.openedAt);
+    assert.equal(marked?.unread, true);
+    assert.equal(marked?.inboxVersion, 1);
+
+    // Stale automatic markOpened with expectedInboxVersion=0 must NOT clear manual unread
+    const staleOpen = store.markOpened("ops", lostAckOneShot.id, 0);
+    assert.equal(staleOpen?.unread, true);
+
+    // Fresh markOpened with matching expectedInboxVersion=1 clears unread
+    const freshOpen = store.markOpened("ops", lostAckOneShot.id, 1);
+    assert.equal(freshOpen?.unread, false);
+
+    // Re-marking unread still allows purgeExpired to clean old opened one-shot row
+    store.markUnread(lostAckOneShot.id);
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.prepare("UPDATE events SET opened_at = ? WHERE id = ?").run("2020-01-01T00:00:00.000Z", lostAckOneShot.id);
+    } finally {
+      db.close();
+    }
+    const purged = store.purgeExpired("2025-01-01T00:00:00.000Z");
+    assert.equal(purged, 1);
+    assert.equal(store.getById(lostAckOneShot.id), undefined);
+  });
+});
+
+test("migration backfills inbox_unread once and preserves manual unread across restarts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "paseo-inbox-migrate-"));
+  const dbPath = join(dir, "events.sqlite");
+  try {
+    // Seed a v0.2.1-style table without inbox_unread / inbox_version / inbox_at
+    const raw = new DatabaseSync(dbPath);
+    raw.exec(`
+      CREATE TABLE events (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        source TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        occurred_at TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('failed', 'accepted', 'opened')),
+        created_at TEXT NOT NULL,
+        accepted_at TEXT,
+        opened_at TEXT,
+        conversation_id TEXT,
+        sensitive INTEGER NOT NULL DEFAULT 0,
+        tags TEXT NOT NULL DEFAULT '[]',
+        click_behavior TEXT NOT NULL DEFAULT 'details',
+        attachments TEXT NOT NULL DEFAULT '[]',
+        conversation_options TEXT NOT NULL DEFAULT '{}',
+        resolved_conversation_target TEXT,
+        conversation_prompt TEXT,
+        explicit_event_key INTEGER NOT NULL DEFAULT 1,
+        UNIQUE (owner_id, idempotency_key)
+      );
+      INSERT INTO events (id, owner_id, idempotency_key, source, title, body, severity, occurred_at, status, created_at, accepted_at, opened_at)
+      VALUES
+        ('00000000-0000-4000-8000-000000000001', 'ops', 'k1', 's', 'Accepted', 'b', 'info', '2026-12-01T00:00:00.000Z', 'accepted', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:01.000Z', NULL),
+        ('00000000-0000-4000-8000-000000000002', 'ops', 'k2', 's', 'Opened', 'b', 'info', '2026-12-01T00:00:00.000Z', 'opened', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:01.000Z', '2026-12-01T00:05:00.000Z');
+    `);
+    raw.close();
+
+    const first = new EventStore(dbPath);
+    assert.equal(first.getById("00000000-0000-4000-8000-000000000001")?.unread, true);
+    assert.equal(first.getById("00000000-0000-4000-8000-000000000002")?.unread, false);
+
+    // Flip both states manually
+    first.markAllRead();
+    first.markUnread("00000000-0000-4000-8000-000000000002");
+    first.close();
+
+    // Restarting must NOT re-run backfill
+    const second = new EventStore(dbPath);
+    try {
+      assert.equal(second.getById("00000000-0000-4000-8000-000000000001")?.unread, false);
+      assert.equal(second.getById("00000000-0000-4000-8000-000000000002")?.unread, true);
+    } finally {
+      second.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("InboxCoordinator delivers initial snapshot, coalesces bursts, and handles aborts cleanly", async () => {
+  let counts = { unreadCount: 1, hasCriticalUnread: false };
+  const coordinator = new InboxCoordinator(() => counts);
+
+  const received: InboxSnapshot[] = [];
+  let releaseFirstPush!: () => void;
+  const firstPushBlocked = new Promise<void>((resolve) => {
+    releaseFirstPush = resolve;
+  });
+
+  const controller = new AbortController();
+  const subPromise = coordinator.serveSubscription({
+    signal: controller.signal,
+    push: async (snap) => {
+      received.push(snap);
+      if (received.length === 1) await firstPushBlocked;
+    },
+  });
+
+  // Burst 3 updates while initial push is in flight: subscriber should receive coalesced latest revision.
+  counts = { unreadCount: 2, hasCriticalUnread: false };
+  coordinator.notifyChanged();
+  counts = { unreadCount: 3, hasCriticalUnread: true };
+  coordinator.notifyChanged();
+
+  releaseFirstPush();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.equal(received.length, 2);
+  assert.equal(received[0]?.revision, 0);
+  assert.equal(received[1]?.revision, 2);
+  assert.equal(received[1]?.unreadCount, 3);
+  assert.equal(received[1]?.hasCriticalUnread, true);
+
+  controller.abort();
+  await subPromise;
+  coordinator.close();
+});
+
+test("client inbox-state helpers reconcile epochs/revisions, merge pages, and format buckets", () => {
+  const s1 = { epoch: "e1", revision: 5, unreadCount: 2, hasCriticalUnread: false };
+  assert.equal(reconcileInboxSnapshot(s1, { ...s1, revision: 4 }).changed, false);
+  assert.equal(reconcileInboxSnapshot(s1, { ...s1, revision: 6, unreadCount: 3 }).changed, true);
+  assert.equal(reconcileInboxSnapshot(s1, { epoch: "e2", revision: 0, unreadCount: 1, hasCriticalUnread: false }).epochChanged, true);
+
+  const merged = mergeInboxPages([{ id: "a" }, { id: "b" }], [{ id: "b" }, { id: "c" }]);
+  assert.deepEqual(merged.map((i) => i.id), ["a", "b", "c"]);
+
+  const now = Date.parse("2026-12-19T15:00:00.000Z");
+  assert.equal(dayBucketKey("2026-12-19T14:00:00.000Z", now), "today");
+  assert.equal(dayBucketKey("2026-12-18T14:00:00.000Z", now), "yesterday");
+  assert.equal(dayBucketKey("2026-12-15T14:00:00.000Z", now), "earlier");
+
+  assert.deepEqual(relativeTimeParts("2026-12-19T14:59:30.000Z", now), { kind: "justNow" });
+  assert.deepEqual(relativeTimeParts("2026-12-19T14:45:00.000Z", now), { kind: "minutes", count: 15 });
+  assert.deepEqual(relativeTimeParts("2026-12-19T12:00:00.000Z", now), { kind: "hours", count: 3 });
+  assert.deepEqual(relativeTimeParts("2026-12-17T15:00:00.000Z", now), { kind: "days", count: 2 });
+});

@@ -30,7 +30,8 @@ import {
   type EventInput,
 } from "./event-input.ts";
 import { applyCallerMapping, MappingExecutionError } from "./event-mapper.ts";
-import { EventStore, type StoredEvent } from "./event-store.ts";
+import { EventStore, type InboxListQuery, type StoredEvent } from "./event-store.ts";
+import { InboxCoordinator, type InboxSubscriptionTarget } from "./inbox.ts";
 import { createRateLimiter } from "./rate-limiter.ts";
 import { ONE_SHOT_FAILED_RETENTION_MS, sweepRetention } from "./retention.ts";
 import {
@@ -108,6 +109,7 @@ export async function startRuntime(
   mkdirSync(attachmentDirectory, { recursive: true, mode: 0o700 });
   requirePrivateDirectory(attachmentDirectory);
   const store = new EventStore(join(directory, "events.sqlite"));
+  const inbox = new InboxCoordinator(() => store.inboxCounts());
   const conversations = createConversations();
   const authenticator = createAuthenticator(config);
   const limits = createRateLimiter();
@@ -152,6 +154,7 @@ export async function startRuntime(
       }
       const accepted = store.markAccepted(event.ownerId, event.id);
       if (!accepted?.acceptedAt) throw new Error("Notification acceptance was not persisted");
+      inbox.notifyChanged();
       return accepted;
     }).finally(() => deliveryAttempts.delete(event.id));
 
@@ -312,7 +315,14 @@ export async function startRuntime(
 
   const cleanExpired = (now = new Date()) => {
     try {
-      sweepRetention(store, attachmentDirectory, config.retentionDays ?? 30, now, new Set(deliveryAttempts.keys()));
+      sweepRetention(
+        store,
+        attachmentDirectory,
+        config.retentionDays ?? 30,
+        now,
+        new Set(deliveryAttempts.keys()),
+        () => inbox.notifyChanged(),
+      );
     } catch {
       console.warn("Paseo Notify retention sweep failed");
     }
@@ -331,12 +341,44 @@ export async function startRuntime(
     detail(id: string) {
       return store.getById(id);
     },
-    opened(id: string) {
-      const event = store.getById(id);
-      return event && store.markOpened(event.ownerId, id);
+    opened(id: string, expectedInboxVersion?: number) {
+      const before = store.getById(id);
+      if (!before) return undefined;
+      const after = store.markOpened(before.ownerId, id, expectedInboxVersion);
+      if (after && (before.status !== after.status || before.unread !== after.unread)) {
+        inbox.notifyChanged();
+      }
+      return after;
+    },
+    listInbox(query: InboxListQuery) {
+      const page = store.listInbox(query);
+      return {
+        ...page,
+        summary: inbox.snapshot(),
+      };
+    },
+    inboxSummary() {
+      return inbox.snapshot();
+    },
+    serveInboxSubscription(target: InboxSubscriptionTarget) {
+      return inbox.serveSubscription(target);
+    },
+    markAllRead() {
+      const markedCount = store.markAllRead();
+      const summary = markedCount > 0 ? inbox.notifyChanged() : inbox.snapshot();
+      return { markedCount, summary };
+    },
+    markUnread(id: string) {
+      const updated = store.markUnread(id);
+      if (!updated) return undefined;
+      const summary = inbox.notifyChanged();
+      return { event: updated, summary };
     },
     saveConversation(event: StoredEvent, agentId: string) {
-      store.associateConversation(event.ownerId, event.id, agentId);
+      const updated = store.associateConversation(event.ownerId, event.id, agentId);
+      if (updated && !event.conversationId && updated.conversationId) {
+        inbox.notifyChanged();
+      }
     },
     async startConversation(
       eventId: string,
@@ -356,7 +398,10 @@ export async function startRuntime(
           event,
           target,
           createAgent,
-          (id) => store.associateConversation(event.ownerId, event.id, id),
+          (id) => {
+            const updated = store.associateConversation(event.ownerId, event.id, id);
+            if (updated?.conversationId) inbox.notifyChanged();
+          },
         );
         return { eventId, conversationId, reused: false };
       } catch {
@@ -377,6 +422,7 @@ export async function startRuntime(
     },
     async close() {
       clearInterval(retentionTimer);
+      inbox.close();
       await serverHandle?.close();
       await Promise.allSettled(deliveryAttempts.values());
       await conversations.drain();
