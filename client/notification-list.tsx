@@ -1,10 +1,11 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useHosts, useRpc, useSubscription, useTranslation } from "@getpaseo/plugin/client";
-import { ScrollView, useToast } from "@getpaseo/plugin/client/ui";
+import { FlatList, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import type { RpcOutput } from "@getpaseo/plugin";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
+  MAX_INBOX_QUERY,
   eventListRpc,
   inboxUpdatesSubscription,
   markAllReadRpc,
@@ -48,7 +49,40 @@ export function NotificationListScreen({
 
   const [readFilter, setReadFilter] = useState<ReadFilter>("unread");
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all");
-  const [severityMenuOpen, setSeverityMenuOpen] = useState(false);
+  const [menu, setMenu] = useState<"severity" | "source" | null>(null);
+  const severityMenuOpen = menu === "severity";
+  const [sources, setSources] = useState<string[]>([]);
+  const [source, setSource] = useState<string>();
+  const [searchText, setSearchText] = useState("");
+  const [query, setQuery] = useState("");
+  const hasFilters = severityFilter !== "all" || source !== undefined || query !== "";
+  const searchPending = searchText.trim() !== query;
+
+  useEffect(() => {
+    const next = searchText.trim();
+    if (!next) {
+      setQuery("");
+      return;
+    }
+    const timer = setTimeout(() => setQuery(next), 300);
+    return () => clearTimeout(timer);
+  }, [searchText]);
+
+  function clearFilters() {
+    setMenu(null);
+    setSeverityFilter("all");
+    setSource(undefined);
+    setSearchText("");
+    setQuery("");
+    setReadFilter("all");
+  }
+
+  const filters = useMemo(() => ({
+    filter: readFilter,
+    severity: severityFilter === "all" ? undefined : severityFilter,
+    source,
+    query: query || undefined,
+  }), [readFilter, severityFilter, source, query]);
 
   const [items, setItems] = useState<InboxItem[]>([]);
   const [nextCursor, setNextCursor] = useState<InboxCursor | null>(null);
@@ -73,11 +107,12 @@ export function NotificationListScreen({
       }
       try {
         const result = await listEvents({
-          filter: readFilter,
-          severity: severityFilter === "all" ? undefined : severityFilter,
+          ...filters,
+          includeSources: true,
           limit: 30,
         });
         if (requestSeq.current !== seq) return;
+        setSources(result.sources ?? []);
         setItems(result.items);
         setNextCursor(result.nextCursor);
         setSummary((current) => {
@@ -96,7 +131,7 @@ export function NotificationListScreen({
         }
       }
     },
-    [listEvents, readFilter, severityFilter],
+    [listEvents, filters],
   );
 
   refreshTriggerRef.current = () => {
@@ -105,6 +140,10 @@ export function NotificationListScreen({
 
   useEffect(() => {
     setSummary(null);
+    setSources([]);
+    setSource(undefined);
+    setSearchText("");
+    setQuery("");
     loadedSnapshotRef.current = null;
   }, [host.id]);
 
@@ -141,8 +180,7 @@ export function NotificationListScreen({
     setLoadingMore(true);
     try {
       const result = await listEvents({
-        filter: readFilter,
-        severity: severityFilter === "all" ? undefined : severityFilter,
+        ...filters,
         limit: 30,
         cursor: nextCursor,
       });
@@ -345,13 +383,71 @@ export function NotificationListScreen({
           accessibilityState={{ expanded: severityMenuOpen }}
           accessibilityLabel={t("levelFilter", { level: severityLabel(severityFilter) })}
           style={{ ...styles.action, marginLeft: "auto" }}
-          onPress={() => setSeverityMenuOpen((open) => !open)}
+          onPress={() => setMenu(severityMenuOpen ? null : "severity")}
         >
           <Text style={styles.label(severityFilter !== "all" || severityMenuOpen)}>
             {severityLabel(severityFilter)} {severityMenuOpen ? "▴" : "▾"}
           </Text>
         </Pressable>
       </View>
+      <View style={{ ...styles.toolbar, columnGap: 12, paddingVertical: 4 }}>
+        <TextInput
+          accessibilityLabel={t("searchInbox")}
+          placeholder={t("searchInbox")}
+          placeholderTextColor={theme.colors.foregroundMuted}
+          autoCapitalize="none"
+          autoCorrect={false}
+          maxLength={MAX_INBOX_QUERY}
+          value={searchText}
+          onChangeText={(text) => setSearchText(text.replace(/[\u0000-\u001f\u007f]/gu, " "))}
+          onFocus={() => setMenu(null)}
+          style={{
+            flex: 1, minWidth: 130, height: 40, paddingHorizontal: 10, borderRadius: 8,
+            color: theme.colors.foreground, backgroundColor: theme.colors.surface1, fontSize: 14,
+          }}
+        />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("sourceFilter", { source: source ?? t("allSources") })}
+          accessibilityState={{ expanded: menu === "source" }}
+          style={{ ...styles.action, maxWidth: "40%" }}
+          onPress={() => setMenu(menu === "source" ? null : "source")}
+        >
+          <Text numberOfLines={1} style={styles.label(!!source || menu === "source")}>
+            {source ?? t("allSources")} {menu === "source" ? "▴" : "▾"}
+          </Text>
+        </Pressable>
+        {hasFilters || searchPending ? (
+          <Pressable accessibilityRole="button" style={styles.action} onPress={clearFilters}>
+            <Text style={styles.textAction}>{t("clearFilter")}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {menu === "source" ? (
+        <FlatList
+          style={{ maxHeight: 180, flexGrow: 0, backgroundColor: theme.colors.surface1 }}
+          keyboardShouldPersistTaps="handled"
+          data={[null, ...sources]}
+          keyExtractor={(option) => option ?? ""}
+          renderItem={({ item }) => {
+            const selected = (item ?? undefined) === source;
+            return (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                style={{ ...styles.action, paddingHorizontal: padH,
+                  backgroundColor: selected ? theme.colors.surface2 : "transparent" }}
+                onPress={() => {
+                  setSource(item ?? undefined);
+                  setMenu(null);
+                }}
+              >
+                <Text style={styles.label(selected)}>{item ?? t("allSources")}</Text>
+              </Pressable>
+            );
+          }}
+        />
+      ) : null}
       {severityMenuOpen ? (
         <View style={styles.filterMenu}>
           {SEVERITY_OPTIONS.map((option) => (
@@ -369,7 +465,7 @@ export function NotificationListScreen({
               }}
               onPress={() => {
                 setSeverityFilter(option);
-                setSeverityMenuOpen(false);
+                setMenu(null);
               }}
             >
               <Text style={styles.label(severityFilter === option)}>{severityLabel(option)}</Text>
@@ -391,7 +487,7 @@ export function NotificationListScreen({
         </View>
       ) : null}
       <ScrollView
-        key={`${host.id}:${readFilter}:${severityFilter}`}
+        key={JSON.stringify([host.id, filters])}
         style={{ flex: 1 }}
         contentContainerStyle={{ paddingBottom: 32 }}
       >
@@ -424,7 +520,7 @@ export function NotificationListScreen({
         ) : items.length === 0 ? (
           <View style={{ paddingHorizontal: 24, paddingVertical: 56, alignItems: "center", gap: 8 }}>
             <Text style={{ fontSize: 15, fontWeight: "500", color: theme.colors.foreground }}>
-              {severityFilter !== "all"
+              {hasFilters
                 ? t("emptyFilteredTitle")
                 : readFilter === "unread"
                   ? t("emptyUnreadTitle")
@@ -438,21 +534,13 @@ export function NotificationListScreen({
                 textAlign: "center",
               }}
             >
-              {severityFilter !== "all"
+              {hasFilters
                 ? t("emptyFilteredDesc")
                 : readFilter === "unread"
                   ? t("emptyUnreadDesc")
                   : t("emptyAllDesc")}
             </Text>
-            {severityFilter !== "all" ? (
-              <Pressable
-                accessibilityRole="button"
-                style={styles.action}
-                onPress={() => setSeverityFilter("all")}
-              >
-                <Text style={styles.textAction}>{t("clearFilter")}</Text>
-              </Pressable>
-            ) : readFilter === "unread" ? (
+            {!hasFilters && readFilter === "unread" ? (
               <Pressable
                 accessibilityRole="button"
                 style={styles.action}
@@ -468,7 +556,7 @@ export function NotificationListScreen({
               <View key={group.bucket}>
                 <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
                   <Text style={styles.groupHeader}>{bucketLabel(group.bucket)}</Text>
-                  {index === 0 && unreadCount > 0 && severityFilter === "all" && hostStatus === "online" ? (
+                  {index === 0 && unreadCount > 0 && !hasFilters && !searchPending && hostStatus === "online" ? (
                     <Pressable
                       accessibilityRole="button"
                       disabled={markingAll}

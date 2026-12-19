@@ -147,6 +147,7 @@ test("inbox RPCs, subscription updates, detail-v2, opened-v2, and mark-unread wo
   // Submit a critical notification and an info notification
   const critRes = await postEvent(port, token, {
     eventKey: "crit-1",
+    source: "database",
     title: "Database read-only",
     body: "Disk full on primary.",
     severity: "critical",
@@ -156,6 +157,7 @@ test("inbox RPCs, subscription updates, detail-v2, opened-v2, and mark-unread wo
 
   const infoRes = await postEvent(port, token, {
     eventKey: "info-1",
+    source: "backup",
     title: "Backup done",
     body: "All green.",
     severity: "info",
@@ -178,6 +180,16 @@ test("inbox RPCs, subscription updates, detail-v2, opened-v2, and mark-unread wo
   assert.equal(critList.items[0]?.unread, true);
   assert.equal(critList.summary.unreadCount, 2);
   assert.equal(critList.summary.hasCriticalUnread, true);
+
+  const search = await invoke(eventListRpc, {
+    source: "database", query: "  FULL on  ", includeSources: true,
+  }) as { items: Array<{ id: string }>; sources: string[] };
+  assert.deepEqual(search.sources, ["backup", "database"]);
+  assert.deepEqual(search.items.map(({ id }) => id), [critId]);
+  for (const invalid of ["", " ", "a\u0000b", "x".repeat(129), 42]) {
+    assert.equal(eventListRpc.input.safeParse({ query: invalid }).success, false);
+    assert.equal(eventListRpc.input.safeParse({ source: invalid }).success, false);
+  }
 
   // detail-v2 returns typed not_found for missing UUID
   const missing = await invoke(eventDetailV2Rpc, { eventId: "00000000-0000-4000-8000-000000000099" });

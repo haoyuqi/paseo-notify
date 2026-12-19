@@ -77,8 +77,8 @@ export default function contribute(server: PluginServerContext) {
     });
   });
 
-  server.handle(eventListRpc, async ({ filter, severity, limit, cursor }) => {
-    const result = (await started).listInbox({ filter, severity, limit, cursor });
+  server.handle(eventListRpc, async (input) => {
+    const result = (await started).listInbox(input);
     return eventListRpc.output.parse(result);
   });
 
