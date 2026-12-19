@@ -132,6 +132,7 @@ export interface InboxListItem {
   inboxAt: string;
   status: 'accepted' | 'opened';
   unread: boolean;
+  inboxVersion: number;
   sensitive: boolean;
   conversationId: string | null;
   clickBehavior: ClickBehavior;
@@ -305,6 +306,7 @@ export class EventStore {
         COALESCE(inbox_at, accepted_at, opened_at, created_at) AS inbox_at,
         status,
         inbox_unread,
+        inbox_version,
         sensitive,
         conversation_id,
         click_behavior,
@@ -328,6 +330,7 @@ export class EventStore {
       inboxAt: row.inbox_at as string,
       status: row.status as 'accepted' | 'opened',
       unread: row.inbox_unread === 1,
+      inboxVersion: Number(row.inbox_version),
       sensitive: row.sensitive === 1,
       conversationId: (row.conversation_id as string | null) ?? null,
       clickBehavior: row.click_behavior as ClickBehavior,
@@ -365,25 +368,31 @@ export class EventStore {
   }
 
   /** Mark all currently unread visible Inbox events as read without fabricating `opened_at`. */
-  markAllRead(): number {
+  markAllRead(scope: Omit<InboxFilters, 'filter'> = {}): number {
+    const { conditions, params } = buildInboxPredicate({ ...scope, filter: 'unread' });
     const result = this.database.prepare(`
       UPDATE events
-      SET inbox_unread = 0
-      WHERE status IN ('accepted', 'opened') AND inbox_unread = 1
-    `).run();
+      SET inbox_unread = 0, inbox_version = inbox_version + 1
+      WHERE ${conditions.join(' AND ')}
+    `).run(...params);
     return Number(result.changes);
   }
 
-  /** Explicitly mark a visible Inbox event unread and bump `inbox_version` to reject stale automatic reads. */
-  markUnread(eventId: string): StoredEvent | undefined {
+  /** A delayed row action must not supersede a newer explicit read decision. */
+  setUnread(eventId: string, unread: boolean, expectedInboxVersion: number): boolean {
     const result = this.database.prepare(`
       UPDATE events
-      SET inbox_unread = 1,
-          inbox_version = inbox_version + 1
-      WHERE id = ? AND status IN ('accepted', 'opened')
-    `).run(eventId);
-    if (Number(result.changes) === 0) return undefined;
-    return this.getById(eventId);
+      SET inbox_unread = ?, inbox_version = inbox_version + 1
+      WHERE id = ? AND status IN ('accepted', 'opened') AND inbox_version = ?
+    `).run(unread ? 1 : 0, eventId, expectedInboxVersion);
+    return Number(result.changes) > 0;
+  }
+
+  /** Compatibility for the explicit detail action, including already-unread events. */
+  markUnread(eventId: string): StoredEvent | undefined {
+    const event = this.getById(eventId);
+    if (!event || !this.setUnread(eventId, true, event.inboxVersion)) return undefined;
+    return { ...event, unread: true, inboxVersion: event.inboxVersion + 1 };
   }
 
   /** Count retained unaccepted (`failed`) events separately for explicit-key vs one-shot submissions. */
@@ -536,7 +545,7 @@ export class EventStore {
         SET status = 'opened',
             opened_at = COALESCE(opened_at, ?),
             inbox_at = COALESCE(inbox_at, ?),
-            inbox_unread = CASE WHEN status = 'opened' AND inbox_unread = 1 THEN 1 ELSE 0 END
+            inbox_unread = CASE WHEN inbox_version = 0 THEN 0 ELSE inbox_unread END
         WHERE owner_id = ? AND id = ?
       `).run(now, now, ownerId, eventId);
     }

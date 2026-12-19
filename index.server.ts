@@ -9,7 +9,9 @@ import {
   inboxSummaryRpc,
   inboxUpdatesSubscription,
   markAllReadRpc,
+  markMatchesReadRpc,
   markUnreadRpc,
+  setUnreadRpc,
   notificationOpenedRpc,
   notificationOpenedV2Rpc,
   startConversationRpc,
@@ -95,8 +97,16 @@ export default function contribute(server: PluginServerContext) {
     });
   });
 
+  server.handle(markMatchesReadRpc, async ({ scope, expected }) => {
+    return (await started).markMatchesRead(scope, expected);
+  });
+
   server.handle(markAllReadRpc, async () => {
     return markAllReadRpc.output.parse((await started).markAllRead());
+  });
+
+  server.handle(setUnreadRpc, async ({ eventId, unread, expectedInboxVersion }) => {
+    return (await started).setUnread(eventId, unread, expectedInboxVersion);
   });
 
   server.handle(markUnreadRpc, async ({ eventId }) => {

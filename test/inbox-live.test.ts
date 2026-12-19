@@ -11,7 +11,7 @@ function row(n: number) {
     id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
     title: "Test", bodyPreview: "Example", source: "fixture", inboxAt,
     severity: "info", occurredAt: inboxAt, createdAt: inboxAt, status: "accepted",
-    unread: false, sensitive: false, conversationId: null, clickBehavior: "details", attachmentCount: 0,
+    unread: false, inboxVersion: 0, sensitive: false, conversationId: null, clickBehavior: "details", attachmentCount: 0,
   } as const;
 }
 

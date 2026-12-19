@@ -33,6 +33,7 @@ export const inboxItemSchema = z.strictObject({
   inboxAt: z.string(),
   status: z.enum(["accepted", "opened"]),
   unread: z.boolean(),
+  inboxVersion: z.number().int().nonnegative(),
   sensitive: z.boolean(),
   conversationId: z.string().nullable(),
   clickBehavior: clickBehaviorSchema,
@@ -142,6 +143,33 @@ export const markAllReadRpc = defineRpc({
   input: z.strictObject({}),
   output: z.strictObject({
     markedCount: z.number().int().nonnegative(),
+    summary: inboxSnapshotSchema,
+  }),
+});
+
+// Separate from the legacy global mutation so older daemons cannot discard the scope.
+export const markMatchesReadRpc = defineRpc({
+  name: "event.mark-matches-read",
+  input: z.strictObject({
+    scope: z.strictObject(inboxFilterShape).pick({ severity: true, source: true, query: true }),
+    expected: inboxSnapshotSchema.pick({ epoch: true, revision: true }),
+  }),
+  output: z.strictObject({
+    stale: z.boolean(),
+    markedCount: z.number().int().nonnegative(),
+    summary: inboxSnapshotSchema,
+  }),
+});
+
+export const setUnreadRpc = defineRpc({
+  name: "event.set-unread",
+  input: z.strictObject({
+    eventId,
+    unread: z.boolean(),
+    expectedInboxVersion: z.number().int().nonnegative(),
+  }),
+  output: z.strictObject({
+    updated: z.boolean(),
     summary: inboxSnapshotSchema,
   }),
 });

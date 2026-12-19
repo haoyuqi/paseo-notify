@@ -8,7 +8,8 @@ import {
   MAX_INBOX_QUERY,
   eventListRpc,
   inboxUpdatesSubscription,
-  markAllReadRpc,
+  markMatchesReadRpc,
+  setUnreadRpc,
   notificationOpenedV2Rpc,
 } from "../shared/rpc";
 import {
@@ -50,7 +51,8 @@ function HostInbox({
   const prevHostStatus = useRef(hostStatus);
 
   const listEvents = useRpc(eventListRpc);
-  const markAllRead = useRpc(markAllReadRpc);
+  const setUnread = useRpc(setUnreadRpc);
+  const markMatchesRead = useRpc(markMatchesReadRpc);
   const markOpened = useRpc(notificationOpenedV2Rpc);
 
   const [readFilter, setReadFilter] = useState<ReadFilter>("unread");
@@ -93,10 +95,11 @@ function HostInbox({
   const [items, setItems] = useState<InboxItem[]>([]);
   const [nextCursor, setNextCursor] = useState<InboxCursor | null>(null);
   const [summary, setSummary] = useState<InboxSnapshot | null>(null);
-  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  const [loadedFilters, setLoadedFilters] = useState<typeof filters | null>(null);
+  const hasLoadedOnce = loadedFilters === filters;
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [markingAll, setMarkingAll] = useState(false);
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [loadError, setLoadError] = useState(false);
 
   const [now, setNow] = useState(Date.now);
@@ -139,7 +142,7 @@ function HostInbox({
         setItems(result.items);
         setNextCursor(result.nextCursor);
         setSummary(result.summary);
-        setHasLoadedOnce(true);
+        setLoadedFilters(filters);
         setLoadError(false);
       } catch {
         if (requestSeq.current !== seq) return;
@@ -163,7 +166,7 @@ function HostInbox({
     pageSnapshot.current = null;
     setItems([]);
     setNextCursor(null);
-    setHasLoadedOnce(false);
+    setLoadedFilters(null);
     void fetchFirstPage();
     return () => { requestSeq.current += 1; };
   }, [fetchFirstPage, host.id]);
@@ -234,17 +237,36 @@ function HostInbox({
     }
   }
 
-  async function handleMarkAllRead() {
-    if (markingAll) return;
-    setMarkingAll(true);
+  const actionsDisabled = pendingAction !== null || hostStatus !== "online" || loading || loadError ||
+    searchPending || !hasLoadedOnce;
+  const batchLabel = !hasFilters ? t("markAllRead")
+    : source && !query && severityFilter === "all" ? t("markSourceRead") : t("markMatchesRead");
+
+  async function handleReadAction(item?: InboxItem) {
+    const page = pageSnapshot.current;
+    if (actionsDisabled || !page) return;
+    setPendingAction(item?.id ?? "all");
     try {
-      await markAllRead({});
+      if (item) {
+        const result = await setUnread({
+          eventId: item.id,
+          unread: !item.unread,
+          expectedInboxVersion: item.inboxVersion,
+        });
+        if (!result.updated) toast.show(t("readConflict"));
+      } else {
+        const result = await markMatchesRead({
+          scope: { source: filters.source, query: filters.query, severity: filters.severity },
+          expected: { epoch: page.epoch, revision: page.revision },
+        });
+        if (result.stale) toast.show(t("readConflict"));
+      }
       // Filters or incoming notifications may have changed during the mutation.
       refreshTriggerRef.current();
     } catch {
-      toast.error(t("offlineListTitle"));
+      toast.error(t("readFailed"));
     } finally {
-      setMarkingAll(false);
+      setPendingAction(null);
     }
   }
 
@@ -252,7 +274,7 @@ function HostInbox({
     if (item.clickBehavior === "conversation" && item.conversationId && navigation) {
       navigation.openAgent({ agentId: item.conversationId });
       if (item.status !== "opened" || item.unread) {
-        void markOpened({ eventId: item.id }).catch(() => undefined);
+        void markOpened({ eventId: item.id, expectedInboxVersion: item.inboxVersion }).catch(() => undefined);
       }
       return;
     }
@@ -348,14 +370,12 @@ function HostInbox({
       row: {
         flexDirection: "row" as const,
         alignItems: "flex-start" as const,
+        flex: 1,
         gap: 10,
-        paddingHorizontal: padH,
+        paddingLeft: padH,
         paddingVertical: 14,
-        borderBottomWidth: 1,
-        borderBottomColor: theme.colors.border,
       },
       title: (unread: boolean) => ({
-        flex: 1,
         fontSize: 16,
         lineHeight: 22,
         fontWeight: unread ? "700" as const : "400" as const,
@@ -596,14 +616,15 @@ function HostInbox({
               <Fragment key={group.bucket}>
                 <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
                   <Text style={styles.groupHeader}>{bucketLabel(group.bucket)}</Text>
-                  {index === 0 && unreadCount > 0 && !hasFilters && !searchPending && hostStatus === "online" ? (
+                  {index === 0 && unreadCount > 0 && hasLoadedOnce && !searchPending && !loadError && hostStatus === "online" ? (
                     <Pressable
                       accessibilityRole="button"
-                      disabled={markingAll}
-                      style={{ ...styles.action, paddingHorizontal: padH }}
-                      onPress={() => void handleMarkAllRead()}
+                      disabled={actionsDisabled}
+                      accessibilityState={{ disabled: actionsDisabled, busy: pendingAction === "all" }}
+                      style={{ ...styles.action, flexShrink: 1, paddingHorizontal: padH }}
+                      onPress={() => void handleReadAction()}
                     >
-                      <Text style={{ ...styles.meta, fontWeight: "600" }}>{t("markAllRead")}</Text>
+                      <Text style={{ ...styles.meta, fontWeight: "600" }}>{batchLabel}</Text>
                     </Pressable>
                   ) : null}
                 </View>
@@ -616,56 +637,77 @@ function HostInbox({
                   }
                   if (item.conversationId) metaParts.push(t("conversationLinked"));
 
+                  const actionLabel = item.unread ? t("markRead") : t("markUnreadInline");
                   return (
-                    <Pressable
-                      key={item.id}
-                      accessibilityRole="button"
-                      accessibilityLabel={[item.unread && t("unread"), item.title, severityLabel(item.severity),
-                        ...metaParts, formatRelative(item.inboxAt), preview].filter(Boolean).join(", ")}
-                      style={({ pressed }) => [styles.row, pressed && { backgroundColor: theme.colors.surface1 }]}
-                      onPress={() => handleOpenItem(item)}
-                    >
-                      <View style={{ width: 10, paddingTop: 7, alignItems: "center" }}>
-                        {item.unread ? (
-                          <View
-                            style={{
-                              width: 7,
-                              height: 7,
-                              borderRadius: 999,
-                              backgroundColor: theme.colors.accent,
-                            }}
-                          />
-                        ) : null}
-                      </View>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
+                    <View key={item.id} style={{
+                      flexDirection: "row", borderBottomWidth: 1, borderBottomColor: theme.colors.border,
+                    }}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={[item.unread && t("unread"), item.title, severityLabel(item.severity),
+                          ...metaParts, formatRelative(item.inboxAt), preview].filter(Boolean).join(", ")}
+                        style={({ pressed }) => [styles.row, pressed && { backgroundColor: theme.colors.surface1 }]}
+                        onPress={() => handleOpenItem(item)}
+                      >
+                        <View style={{ width: 10, paddingTop: 7, alignItems: "center" }}>
+                          {item.unread ? (
+                            <View
+                              style={{
+                                width: 7,
+                                height: 7,
+                                borderRadius: 999,
+                                backgroundColor: theme.colors.accent,
+                              }}
+                            />
+                          ) : null}
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0 }}>
                           <Text numberOfLines={2} style={styles.title(item.unread)}>
                             {item.title}
                           </Text>
-                          <Text style={styles.time}>{formatRelative(item.inboxAt)}</Text>
-                        </View>
-                        {preview ? (
-                          <Text numberOfLines={2} style={styles.preview}>
-                            {preview}
-                          </Text>
-                        ) : null}
-                        <View style={{ marginTop: 7, flexDirection: "row", gap: 8, alignItems: "center" }}>
-                          {item.severity !== "info" ? (
-                            <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                              <View style={{
-                                width: 3, height: 12, borderRadius: 2,
-                                backgroundColor: item.severity === "warning"
-                                  ? theme.colors.statusWarning : theme.colors.statusDanger,
-                              }} />
-                              <Text style={{ ...styles.meta, color: theme.colors.foreground, fontWeight: "600" }}>
-                                {severityLabel(item.severity)}
-                              </Text>
-                            </View>
+                          {preview ? (
+                            <Text numberOfLines={2} style={styles.preview}>
+                              {preview}
+                            </Text>
                           ) : null}
-                          <Text numberOfLines={1} style={{ ...styles.meta, flex: 1 }}>{metaParts.join(" · ")}</Text>
+                          <View style={{ marginTop: 7, flexDirection: "row", gap: 8, alignItems: "center" }}>
+                            {item.severity !== "info" ? (
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                                <View style={{
+                                  width: 3, height: 12, borderRadius: 2,
+                                  backgroundColor: item.severity === "warning"
+                                    ? theme.colors.statusWarning : theme.colors.statusDanger,
+                                }} />
+                                <Text style={{ ...styles.meta, color: theme.colors.foreground, fontWeight: "600" }}>
+                                  {severityLabel(item.severity)}
+                                </Text>
+                              </View>
+                            ) : null}
+                            <Text numberOfLines={1} style={{ ...styles.meta, flex: 1 }}>{metaParts.join(" · ")}</Text>
+                          </View>
                         </View>
+                      </Pressable>
+                      <View style={{ paddingTop: 14, alignItems: "flex-end", maxWidth: "42%" }}>
+                        <Text accessible={false} style={{ ...styles.time, marginRight: padH }}>
+                          {formatRelative(item.inboxAt)}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={[actionLabel, item.title].join(", ")}
+                          accessibilityState={{ disabled: actionsDisabled, busy: pendingAction === item.id }}
+                          disabled={actionsDisabled}
+                          onPress={() => void handleReadAction(item)}
+                          style={({ pressed }) => ({
+                            ...styles.action, minWidth: 44, paddingLeft: 10, paddingRight: padH,
+                            opacity: pressed || actionsDisabled ? 0.5 : 1,
+                          })}
+                        >
+                          <Text style={{ ...styles.meta, fontWeight: "600", color: theme.colors.foreground }}>
+                            {actionLabel}
+                          </Text>
+                        </Pressable>
                       </View>
-                    </Pressable>
+                    </View>
                   );
                 })}
               </Fragment>

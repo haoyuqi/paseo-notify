@@ -82,6 +82,63 @@ test("inbox excludes failed rows, filters by read status and severity, and pagin
   });
 });
 
+test("batch read uses the listing predicate across pages and leaves other rows untouched", () => {
+  withStore((store) => {
+    const scope = { source: "monitor", severity: "warning", query: "needle" } as const;
+    const matches = { severity: scope.severity, title: "Report", body: "a needle" };
+    const accepted = (key: string, overrides: Partial<NewEvent>) => {
+      const row = store.submit(makeEvent(key, { ...matches, ...overrides }));
+      return store.markAccepted("ops", row.id)!;
+    };
+    const others = [
+      accepted("other-source", { source: "backup" }),
+      accepted("other-level", { severity: "error" }),
+      accepted("other-text", { body: "unrelated" }),
+      store.submit(makeEvent("failed", matches)),
+    ];
+    const expected = Array.from({ length: 31 }, (_, i) => accepted(String(i), {}));
+    const page = store.listInbox({ ...scope, filter: "unread", limit: 30 });
+    assert.ok(page.nextCursor);
+    assert.equal(store.markAllRead(scope), expected.length);
+    assert.equal(store.markAllRead(scope), 0);
+    for (const event of expected) {
+      assert.deepEqual(store.getById(event.id), { ...event, unread: false, inboxVersion: 1 });
+    }
+    for (const event of others) assert.deepEqual(store.getById(event.id), event);
+    assert.equal(store.markAllRead({ source: scope.source }), 2);
+    assert.equal(store.markAllRead({ query: scope.query }), 1);
+    assert.equal(store.markAllRead(), 0);
+  });
+});
+
+test("inline changes guard versions without opening events or overwriting newer decisions", () => {
+  withStore((store) => {
+    const event = store.submit(makeEvent("linked", { clickBehavior: "conversation" }));
+    assert.equal(store.setUnread(event.id, false, 0), false);
+    store.markAccepted("ops", event.id);
+    const before = store.associateConversation("ops", event.id, "existing-agent");
+    const [row] = store.listInbox({ filter: "all", limit: 1 }).items;
+    assert.ok(row);
+    assert.equal(row.inboxVersion, 0);
+    assert.equal(store.setUnread(row.id, false, row.inboxVersion), true);
+    assert.deepEqual(store.getById(row.id), { ...before, unread: false, inboxVersion: 1 });
+    assert.equal(store.setUnread(row.id, true, 1), true);
+    assert.equal(store.setUnread(row.id, false, row.inboxVersion), false);
+    assert.deepEqual(store.getById(row.id), { ...before, inboxVersion: 2 });
+
+    // A delayed conversation open records the actual open, preserving manual unread.
+    const opened = store.markOpened("ops", row.id, row.inboxVersion);
+    assert.equal(opened?.status, "opened");
+    assert.equal(opened?.unread, true);
+    assert.equal(store.markOpened("ops", row.id)?.unread, true);
+    assert.equal(store.markOpened("ops", row.id, 2)?.unread, false);
+    assert.equal(store.setUnread(row.id, true, 2), true);
+    assert.equal(store.markAllRead(), 1);
+    assert.equal(store.setUnread(row.id, true, 3), false);
+    assert.deepEqual(store.getById(row.id), { ...opened, unread: false, inboxVersion: 4 });
+  });
+});
+
 test("source choices include only visible events and literal search combines with pagination", () => {
   withStore((store) => {
     const source = "Monitor_%!";
