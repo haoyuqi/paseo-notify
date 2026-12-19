@@ -12,6 +12,8 @@ export const notifyMessages = defineTranslations({
       markAllRead: "Mark all read",
       markUnread: "Mark as unread",
       markedUnread: "Marked as unread",
+      levelFilter: "Severity filter, {{level}}",
+      refreshFailed: "Couldn’t refresh. Showing previous results.",
       sevAll: "All levels",
       sevCritical: "Critical",
       sevError: "Error",
@@ -42,7 +44,7 @@ export const notifyMessages = defineTranslations({
       connectingTitle: "Connecting to host…",
       connectingDetailDesc: "This notification will load automatically once the host reconnects. It remains unread.",
       connectingListDesc: "Latest notifications will load automatically once reconnected.",
-      connectingStrip: "Connecting to host — will refresh automatically…",
+      connectingStrip: "Reconnecting…",
       offlineStrip: "Host is offline",
       offlineListTitle: "Could not load notifications",
       offlineListDesc: "The host is offline. Delivered notifications stay on the server and will appear once reconnected.",
@@ -77,6 +79,8 @@ export const notifyMessages = defineTranslations({
       markAllRead: "全部已读",
       markUnread: "标为未读",
       markedUnread: "已标为未读",
+      levelFilter: "严重程度筛选，{{level}}",
+      refreshFailed: "刷新失败，当前显示上次加载的通知。",
       sevAll: "全部级别",
       sevCritical: "严重",
       sevError: "错误",
@@ -97,7 +101,7 @@ export const notifyMessages = defineTranslations({
       loadingNotifications: "正在加载通知…",
       loadingNotification: "正在加载通知详情…",
       emptyUnreadTitle: "暂无未读通知",
-      emptyUnreadDesc: "所有通知都已查看，可切换到「全部」翻阅历史记录。",
+      emptyUnreadDesc: "可在「全部」中查看历史通知。",
       emptyFilteredTitle: "没有符合当前筛选的通知",
       emptyFilteredDesc: "可以切换级别筛选或查看全部通知。",
       emptyAllTitle: "还没有收到通知",
@@ -134,3 +138,10 @@ export const notifyMessages = defineTranslations({
     },
   },
 });
+
+export const severityKeys = {
+  critical: "sevCritical",
+  error: "sevError",
+  warning: "sevWarning",
+  info: "sevInfo",
+} as const;

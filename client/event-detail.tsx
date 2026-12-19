@@ -14,19 +14,21 @@ import {
   startConversationRpc,
 } from "../shared/rpc";
 import { getNotificationTapAction, nextAttachmentOffset } from "./notification-routing";
-import { notifyMessages } from "./translations";
+import { notifyMessages, severityKeys } from "./translations";
 
 type DetailV2Result = RpcOutput<typeof eventDetailV2Rpc>;
 type EventDetail = Extract<DetailV2Result, { ok: true }>["event"];
 type Attachment = EventDetail["attachments"][number];
 
 function AttachmentPreview({
+  colors,
   eventId,
   attachment,
   index,
   platform,
   requestChunk,
 }: {
+  colors: PluginScreenProps["theme"]["colors"];
   eventId: string;
   attachment: Attachment;
   index: number;
@@ -79,14 +81,14 @@ function AttachmentPreview({
 
   return (
     <View style={{ marginTop: 12 }}>
-      <Text accessibilityRole="text" style={{ color: "#46505a", marginBottom: 6 }}>
+      <Text accessibilityRole="text" style={{ color: colors.foreground, marginBottom: 6 }}>
         {attachment.name} · {(attachment.size / 1024).toFixed(0)} KB
       </Text>
       {attachment.mime === "application/pdf" ? error ? (
         <View>
-          <Text accessibilityRole="alert" style={{ color: "#a32626" }}>{t("pdfError")}</Text>
+          <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{t("pdfError")}</Text>
           <Pressable accessibilityRole="button" onPress={() => setRetryCount((count) => count + 1)}>
-            <Text style={{ color: "#315ea8", marginTop: 8 }}>{t("pdfRetry")}</Text>
+            <Text style={{ color: colors.accent, marginTop: 8 }}>{t("pdfRetry")}</Text>
           </Pressable>
         </View>
       ) : (
@@ -95,21 +97,21 @@ function AttachmentPreview({
             <DocumentFrame url={uri} testID={`pdf-preview-${index}`} />
           </View>
         ) : platform === "web" ? (
-          <Text style={{ color: "#66717c" }}>{t("pdfLoading")}</Text>
+          <Text style={{ color: colors.foregroundMuted }}>{t("pdfLoading")}</Text>
         ) : (
-          <Text style={{ color: "#66717c" }}>{t("pdfMobileUnavailable")}</Text>
+          <Text style={{ color: colors.foregroundMuted }}>{t("pdfMobileUnavailable")}</Text>
         )
       ) : error ? (
-        <Text accessibilityRole="alert" style={{ color: "#a32626" }}>{t("imageError")}</Text>
+        <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{t("imageError")}</Text>
       ) : uri ? (
         <Image
           accessibilityLabel={`Preview of ${attachment.name}`}
           source={{ uri }}
           resizeMode="contain"
-          style={{ width: "100%", height: 280, backgroundColor: "#f2f4f6" }}
+          style={{ width: "100%", height: 280, backgroundColor: colors.surface1 }}
         />
       ) : (
-        <Text style={{ color: "#66717c" }}>{t("imageLoading")}</Text>
+        <Text style={{ color: colors.foregroundMuted }}>{t("imageLoading")}</Text>
       )}
     </View>
   );
@@ -213,7 +215,7 @@ export function EventDetailScreen({
   const visibleDetail = detail?.id === params.eventId ? detail : null;
 
   const styles = useMemo(() => ({
-    screen: { flex: 1, backgroundColor: theme.colors.surface0, padding: layout.compact ? 16 : 24 },
+    screen: { flex: 1, backgroundColor: theme.colors.surface0 },
     text: { color: theme.colors.foreground },
     muted: { color: theme.colors.foregroundMuted },
     button: { backgroundColor: theme.colors.accent, padding: 14, borderRadius: 10, marginTop: 14 },
@@ -258,7 +260,10 @@ export function EventDetailScreen({
   const showConnectingState = !visibleDetail && !notFound && hostStatus === "connecting";
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={{ paddingBottom: 32 }}>
+    <ScrollView style={styles.screen} contentContainerStyle={{
+      width: "100%", maxWidth: 760, alignSelf: "center",
+      padding: layout.compact ? 16 : 24, paddingBottom: 32,
+    }}>
       {loading && !showConnectingState ? <Text style={styles.text}>{t("loadingNotification")}</Text> : null}
 
       {showConnectingState ? (
@@ -289,7 +294,7 @@ export function EventDetailScreen({
 
       {!showConnectingState && error ? (
         <View style={{ marginBottom: 10 }}>
-          <Text accessibilityRole="alert" style={{ color: "#ef4444", marginBottom: 6 }}>{error}</Text>
+          <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger, marginBottom: 6 }}>{error}</Text>
           {!visibleDetail && Boolean(params.eventId) ? (
             <Text style={{ ...styles.muted, lineHeight: 20 }}>{t("offlineDetailHint")}</Text>
           ) : null}
@@ -333,32 +338,21 @@ export function EventDetailScreen({
       {visibleDetail ? (
         <>
           <Text style={{ ...styles.text, fontSize: 22, fontWeight: "700", marginBottom: 8 }}>{visibleDetail.title}</Text>
-          <Text style={styles.muted}>{visibleDetail.source} · {visibleDetail.severity}</Text>
+          <Text style={{ ...styles.muted, lineHeight: 21 }}>
+            {visibleDetail.source} · {t(severityKeys[visibleDetail.severity])}
+          </Text>
           <Text style={{ ...styles.muted, marginTop: 4 }}>{new Date(visibleDetail.occurredAt).toLocaleString()}</Text>
           {visibleDetail.tags.length > 0 ? (
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
-              {visibleDetail.tags.map((tag, index) => (
-                <View
-                  key={`${visibleDetail.id}-tag-${index}`}
-                  style={{
-                    paddingHorizontal: 8,
-                    paddingVertical: 3,
-                    borderRadius: 999,
-                    backgroundColor: theme.colors.surface1,
-                    borderWidth: 1,
-                    borderColor: theme.colors.border,
-                  }}
-                >
-                  <Text style={{ ...styles.muted, fontSize: 12 }}>{tag}</Text>
-                </View>
-              ))}
-            </View>
+            <Text style={{ ...styles.muted, fontSize: 13, lineHeight: 19, marginTop: 8 }}>
+              {visibleDetail.tags.join(" · ")}
+            </Text>
           ) : null}
           <Text selectable style={{ ...styles.text, fontSize: 16, lineHeight: 24, marginTop: 20 }}>{visibleDetail.body}</Text>
           {visibleDetail.attachments.map((attachment, index) => (
             <AttachmentPreview
               key={`${visibleDetail.id}-${attachment.name}-${index}`}
               eventId={visibleDetail.id}
+              colors={theme.colors}
               attachment={attachment}
               index={index}
               platform={layout.platform}

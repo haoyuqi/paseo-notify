@@ -17,7 +17,7 @@ import {
   relativeTimeParts,
   type DayBucket,
 } from "./inbox-state";
-import { notifyMessages } from "./translations";
+import { notifyMessages, severityKeys } from "./translations";
 
 type ListOutput = RpcOutput<typeof eventListRpc>;
 type InboxItem = ListOutput["items"][number];
@@ -66,6 +66,7 @@ export function NotificationListScreen({
   const fetchFirstPage = useCallback(
     async (options?: { silent?: boolean }) => {
       const seq = (requestSeq.current += 1);
+      setLoadingMore(false);
       if (!options?.silent) {
         setLoading(true);
         setLoadError(false);
@@ -103,16 +104,16 @@ export function NotificationListScreen({
   };
 
   useEffect(() => {
-    setHasLoadedOnce(false);
-    setItems([]);
-    setNextCursor(null);
     setSummary(null);
     loadedSnapshotRef.current = null;
   }, [host.id]);
 
   useEffect(() => {
+    setItems([]);
+    setNextCursor(null);
+    setHasLoadedOnce(false);
     void fetchFirstPage();
-  }, [fetchFirstPage]);
+  }, [fetchFirstPage, host.id]);
 
   // Auto-refresh when host transitions back online.
   useEffect(() => {
@@ -135,7 +136,8 @@ export function NotificationListScreen({
   useSubscription(inboxUpdatesSubscription, SUBSCRIPTION_INPUT, onInboxUpdate);
 
   async function handleLoadMore() {
-    if (!nextCursor || loadingMore) return;
+    if (!nextCursor || loadingMore || loading) return;
+    const seq = requestSeq.current;
     setLoadingMore(true);
     try {
       const result = await listEvents({
@@ -144,13 +146,14 @@ export function NotificationListScreen({
         limit: 30,
         cursor: nextCursor,
       });
+      if (seq !== requestSeq.current) return;
       setItems((prev) => mergeInboxPages(prev, result.items));
       setNextCursor(result.nextCursor);
       setSummary((current) => reconcileInboxSnapshot(current, result.summary).snapshot);
     } catch {
-      toast.error(t("offlineListTitle"));
+      if (seq === requestSeq.current) toast.error(t("offlineListTitle"));
     } finally {
-      setLoadingMore(false);
+      if (seq === requestSeq.current) setLoadingMore(false);
     }
   }
 
@@ -158,20 +161,9 @@ export function NotificationListScreen({
     if (markingAll) return;
     setMarkingAll(true);
     try {
-      const result = await markAllRead({});
-      setSummary((current) => {
-        const next = reconcileInboxSnapshot(current, result.summary).snapshot;
-        loadedSnapshotRef.current = next;
-        return next;
-      });
-      if (result.markedCount > 0) {
-        if (readFilter === "unread") {
-          setItems([]);
-          setNextCursor(null);
-        } else {
-          setItems((prev) => prev.map((item) => ({ ...item, unread: false })));
-        }
-      }
+      await markAllRead({});
+      // Filters or incoming notifications may have changed during the mutation.
+      refreshTriggerRef.current();
     } catch {
       toast.error(t("offlineListTitle"));
     } finally {
@@ -191,11 +183,7 @@ export function NotificationListScreen({
   }
 
   function severityLabel(sev: SeverityFilter): string {
-    if (sev === "critical") return t("sevCritical");
-    if (sev === "error") return t("sevError");
-    if (sev === "warning") return t("sevWarning");
-    if (sev === "info") return t("sevInfo");
-    return t("sevAll");
+    return sev === "all" ? t("sevAll") : t(severityKeys[sev]);
   }
 
   function formatRelative(iso: string): string {
@@ -232,109 +220,73 @@ export function NotificationListScreen({
 
   const styles = useMemo(
     () => ({
-      root: { flex: 1, backgroundColor: theme.colors.surface0 },
+      root: {
+        flex: 1,
+        width: "100%" as const,
+        maxWidth: 880,
+        alignSelf: "center" as const,
+        backgroundColor: theme.colors.surface0,
+      },
       toolbar: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
-        justifyContent: "space-between" as const,
-        gap: 8,
+        flexWrap: "wrap" as const,
+        columnGap: 16,
         paddingHorizontal: padH,
-        paddingVertical: 10,
         borderBottomWidth: 1,
         borderBottomColor: theme.colors.border,
       },
-      toolbarLeft: {
-        flexDirection: "row" as const,
+      tab: (active: boolean) => ({
+        minHeight: 48,
+        minWidth: 44,
+        justifyContent: "center" as const,
         alignItems: "center" as const,
-        gap: 8,
-        flexShrink: 1,
-      },
-      segmented: {
-        flexDirection: "row" as const,
-        backgroundColor: theme.colors.surface1,
-        borderRadius: 8,
-        borderWidth: 1,
-        borderColor: theme.colors.border,
-        padding: 2,
-      },
-      segBtn: (active: boolean) => ({
-        paddingHorizontal: 10,
-        paddingVertical: 5,
-        borderRadius: 6,
-        backgroundColor: active ? theme.colors.surface0 : "transparent",
+        borderBottomWidth: 2,
+        borderBottomColor: active ? theme.colors.accent : "transparent",
       }),
-      segText: (active: boolean) => ({
-        fontSize: 13,
-        fontWeight: "500" as const,
+      label: (active: boolean) => ({
+        fontSize: 14,
+        fontWeight: active ? "600" as const : "400" as const,
         color: active ? theme.colors.foreground : theme.colors.foregroundMuted,
         fontVariant: ["tabular-nums"] as ("tabular-nums")[],
       }),
-      filterTrigger: {
-        paddingHorizontal: 10,
-        paddingVertical: 6,
-        borderRadius: 8,
-        borderWidth: 1,
-        borderColor: theme.colors.border,
-        backgroundColor: theme.colors.surface1,
-      },
+      action: { minHeight: 44, justifyContent: "center" as const },
+      textAction: { fontSize: 14, fontWeight: "600" as const, color: theme.colors.foreground },
       filterMenu: {
         flexDirection: "row" as const,
         flexWrap: "wrap" as const,
-        gap: 6,
         paddingHorizontal: padH,
-        paddingVertical: 8,
+        paddingVertical: 6,
         backgroundColor: theme.colors.surface1,
         borderBottomWidth: 1,
         borderBottomColor: theme.colors.border,
       },
-      filterOption: (active: boolean) => ({
-        paddingHorizontal: 10,
-        paddingVertical: 5,
-        borderRadius: 6,
-        backgroundColor: active ? theme.colors.accent : theme.colors.surface0,
-        borderWidth: 1,
-        borderColor: active ? theme.colors.accent : theme.colors.border,
-      }),
-      filterOptionText: (active: boolean) => ({
-        fontSize: 13,
-        fontWeight: "500" as const,
-        color: active ? theme.colors.accentForeground : theme.colors.foreground,
-      }),
-      textAction: {
-        fontSize: 13,
-        fontWeight: "500" as const,
-        color: theme.colors.accent,
-      },
       groupHeader: {
         paddingHorizontal: padH,
-        paddingTop: 12,
-        paddingBottom: 6,
-        fontSize: 12,
-        fontWeight: "500" as const,
+        paddingVertical: 13,
+        fontSize: 13,
+        fontWeight: "600" as const,
         color: theme.colors.foregroundMuted,
       },
-      row: (unread: boolean, critical: boolean) => ({
+      row: {
         flexDirection: "row" as const,
         alignItems: "flex-start" as const,
         gap: 10,
         paddingHorizontal: padH,
-        paddingVertical: 13,
+        paddingVertical: 14,
         borderBottomWidth: 1,
         borderBottomColor: theme.colors.border,
-        borderLeftWidth: 3,
-        borderLeftColor: unread && critical ? "#dc2626" : "transparent",
-        backgroundColor: unread ? theme.colors.surface1 : theme.colors.surface0,
-      }),
+      },
       title: (unread: boolean) => ({
         flex: 1,
-        fontSize: 15,
-        lineHeight: 21,
-        fontWeight: unread ? ("600" as const) : ("400" as const),
-        color: unread ? theme.colors.foreground : theme.colors.foregroundMuted,
+        fontSize: 16,
+        lineHeight: 22,
+        fontWeight: unread ? "700" as const : "400" as const,
+        color: theme.colors.foreground,
       }),
       time: {
-        fontSize: 12,
-        lineHeight: 21,
+        fontSize: 13,
+        lineHeight: 22,
         color: theme.colors.foregroundMuted,
         fontVariant: ["tabular-nums"] as ("tabular-nums")[],
       },
@@ -345,10 +297,9 @@ export function NotificationListScreen({
         color: theme.colors.foregroundMuted,
       },
       meta: {
-        marginTop: 6,
-        fontSize: 12,
+        fontSize: 13,
+        lineHeight: 18,
         color: theme.colors.foregroundMuted,
-        fontVariant: ["tabular-nums"] as ("tabular-nums")[],
       },
       secondaryBtn: {
         borderWidth: 1,
@@ -373,99 +324,77 @@ export function NotificationListScreen({
 
   return (
     <View style={styles.root}>
-      {hostStatus !== "online" ? (
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            paddingHorizontal: padH,
-            paddingVertical: 9,
-            backgroundColor: hostStatus === "connecting" ? "rgba(245, 158, 11, 0.14)" : "rgba(239, 68, 68, 0.14)",
-            borderBottomWidth: 1,
-            borderBottomColor: theme.colors.border,
-          }}
-        >
-          <Text
-            style={{
-              fontSize: 13,
-              color: hostStatus === "connecting" ? "#f59e0b" : "#ef4444",
-            }}
-          >
-            {hostStatus === "connecting" ? t("connectingStrip") : t("offlineStrip")}
-          </Text>
-          {hostStatus !== "connecting" ? (
-            <Pressable accessibilityRole="button" onPress={() => void fetchFirstPage()}>
-              <Text style={{ fontSize: 13, fontWeight: "600", color: "#ef4444" }}>{t("retry")}</Text>
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
-
       <View style={styles.toolbar}>
-        <View style={styles.toolbarLeft}>
-          <View style={styles.segmented}>
-            <Pressable
-              accessibilityRole="button"
-              style={styles.segBtn(readFilter === "unread")}
-              onPress={() => setReadFilter("unread")}
-            >
-              <Text style={styles.segText(readFilter === "unread")}>
-                {unreadCount > 0 ? t("unreadWithCount", { count: unreadCount }) : t("unread")}
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              style={styles.segBtn(readFilter === "all")}
-              onPress={() => setReadFilter("all")}
-            >
-              <Text style={styles.segText(readFilter === "all")}>{t("all")}</Text>
-            </Pressable>
-          </View>
-
+        {(["unread", "all"] as const).map((filter) => (
           <Pressable
-            accessibilityRole="button"
-            style={styles.filterTrigger}
-            onPress={() => setSeverityMenuOpen((open) => !open)}
+            key={filter}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: readFilter === filter }}
+            style={styles.tab(readFilter === filter)}
+            onPress={() => setReadFilter(filter)}
           >
-            <Text style={{ fontSize: 13, fontWeight: "500", color: theme.colors.foreground }}>
-              {severityLabel(severityFilter)}
+            <Text style={styles.label(readFilter === filter)}>
+              {filter === "unread" && unreadCount > 0
+                ? t("unreadWithCount", { count: unreadCount })
+                : t(filter)}
             </Text>
           </Pressable>
-        </View>
-
-        {unreadCount > 0 ? (
-          <Pressable
-            accessibilityRole="button"
-            disabled={markingAll}
-            onPress={() => void handleMarkAllRead()}
-          >
-            <Text style={styles.textAction}>{t("markAllRead")}</Text>
-          </Pressable>
-        ) : null}
+        ))}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: severityMenuOpen }}
+          accessibilityLabel={t("levelFilter", { level: severityLabel(severityFilter) })}
+          style={{ ...styles.action, marginLeft: "auto" }}
+          onPress={() => setSeverityMenuOpen((open) => !open)}
+        >
+          <Text style={styles.label(severityFilter !== "all" || severityMenuOpen)}>
+            {severityLabel(severityFilter)} {severityMenuOpen ? "▴" : "▾"}
+          </Text>
+        </Pressable>
       </View>
-
       {severityMenuOpen ? (
         <View style={styles.filterMenu}>
           {SEVERITY_OPTIONS.map((option) => (
             <Pressable
               key={option}
               accessibilityRole="button"
-              style={styles.filterOption(severityFilter === option)}
+              accessibilityState={{ selected: severityFilter === option }}
+              style={{
+                ...styles.action,
+                minWidth: 44,
+                alignItems: "center",
+                paddingHorizontal: layout.compact ? 5 : 12,
+                borderRadius: 6,
+                backgroundColor: severityFilter === option ? theme.colors.surface2 : "transparent",
+              }}
               onPress={() => {
                 setSeverityFilter(option);
                 setSeverityMenuOpen(false);
               }}
             >
-              <Text style={styles.filterOptionText(severityFilter === option)}>
-                {severityLabel(option)}
-              </Text>
+              <Text style={styles.label(severityFilter === option)}>{severityLabel(option)}</Text>
             </Pressable>
           ))}
         </View>
       ) : null}
-
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 32 }}>
+      {hasLoadedOnce && (hostStatus !== "online" || loadError) ? (
+        <View style={{ ...styles.toolbar, backgroundColor: theme.colors.surface1, minHeight: 44 }}>
+          <Text accessibilityRole="alert" style={{ ...styles.meta, flex: 1 }}>
+            {hostStatus === "connecting" ? t("connectingStrip")
+              : hostStatus !== "online" ? t("offlineStrip") : t("refreshFailed")}
+          </Text>
+          {hostStatus !== "connecting" ? (
+            <Pressable accessibilityRole="button" style={styles.action} onPress={() => void fetchFirstPage()}>
+              <Text style={styles.textAction}>{t("retry")}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+      <ScrollView
+        key={`${host.id}:${readFilter}:${severityFilter}`}
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingBottom: 32 }}
+      >
         {loading && !hasLoadedOnce ? (
           <View style={{ padding: 24 }}>
             <Text style={{ fontSize: 14, color: theme.colors.foregroundMuted }}>
@@ -518,7 +447,7 @@ export function NotificationListScreen({
             {severityFilter !== "all" ? (
               <Pressable
                 accessibilityRole="button"
-                style={{ marginTop: 6 }}
+                style={styles.action}
                 onPress={() => setSeverityFilter("all")}
               >
                 <Text style={styles.textAction}>{t("clearFilter")}</Text>
@@ -526,7 +455,7 @@ export function NotificationListScreen({
             ) : readFilter === "unread" ? (
               <Pressable
                 accessibilityRole="button"
-                style={{ marginTop: 6 }}
+                style={styles.action}
                 onPress={() => setReadFilter("all")}
               >
                 <Text style={styles.textAction}>{t("viewAllNotifications")}</Text>
@@ -535,18 +464,23 @@ export function NotificationListScreen({
           </View>
         ) : (
           <>
-            {grouped.map((group) => (
+            {grouped.map((group, index) => (
               <View key={group.bucket}>
-                <Text style={styles.groupHeader}>{bucketLabel(group.bucket)}</Text>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                  <Text style={styles.groupHeader}>{bucketLabel(group.bucket)}</Text>
+                  {index === 0 && unreadCount > 0 && severityFilter === "all" && hostStatus === "online" ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={markingAll}
+                      style={{ ...styles.action, paddingHorizontal: padH }}
+                      onPress={() => void handleMarkAllRead()}
+                    >
+                      <Text style={{ ...styles.meta, fontWeight: "600" }}>{t("markAllRead")}</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
                 {group.items.map((item) => {
-                  const dotColor =
-                    item.severity === "critical" || item.severity === "error"
-                      ? "#ef4444"
-                      : item.severity === "warning"
-                        ? "#f59e0b"
-                        : theme.colors.accent;
                   const metaParts = [item.source];
-                  if (item.severity !== "info") metaParts.push(severityLabel(item.severity));
                   if (item.attachmentCount === 1) metaParts.push(t("attachmentOne"));
                   else if (item.attachmentCount > 1) {
                     metaParts.push(t("attachmentsMany", { count: item.attachmentCount }));
@@ -557,7 +491,9 @@ export function NotificationListScreen({
                     <Pressable
                       key={item.id}
                       accessibilityRole="button"
-                      style={styles.row(item.unread, item.severity === "critical")}
+                      accessibilityLabel={[item.unread && t("unread"), item.title, severityLabel(item.severity),
+                        ...metaParts, formatRelative(item.inboxAt), item.bodyPreview].filter(Boolean).join(", ")}
+                      style={({ pressed }) => [styles.row, pressed && { backgroundColor: theme.colors.surface1 }]}
                       onPress={() => handleOpenItem(item)}
                     >
                       <View style={{ width: 10, paddingTop: 7, alignItems: "center" }}>
@@ -567,7 +503,7 @@ export function NotificationListScreen({
                               width: 7,
                               height: 7,
                               borderRadius: 999,
-                              backgroundColor: dotColor,
+                              backgroundColor: theme.colors.accent,
                             }}
                           />
                         ) : null}
@@ -584,7 +520,21 @@ export function NotificationListScreen({
                             {item.bodyPreview}
                           </Text>
                         ) : null}
-                        <Text style={styles.meta}>{metaParts.join(" · ")}</Text>
+                        <View style={{ marginTop: 7, flexDirection: "row", gap: 8, alignItems: "center" }}>
+                          {item.severity !== "info" ? (
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                              <View style={{
+                                width: 3, height: 12, borderRadius: 2,
+                                backgroundColor: item.severity === "warning"
+                                  ? theme.colors.statusWarning : theme.colors.statusDanger,
+                              }} />
+                              <Text style={{ ...styles.meta, color: theme.colors.foreground, fontWeight: "600" }}>
+                                {severityLabel(item.severity)}
+                              </Text>
+                            </View>
+                          ) : null}
+                          <Text numberOfLines={1} style={{ ...styles.meta, flex: 1 }}>{metaParts.join(" · ")}</Text>
+                        </View>
                       </View>
                     </Pressable>
                   );
