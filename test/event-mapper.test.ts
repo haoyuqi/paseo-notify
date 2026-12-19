@@ -198,3 +198,23 @@ test("truncates UTF-16 safely without splitting surrogate pairs and only when op
   assert.equal(Buffer.from(edgeMapped.body, "utf8").toString("utf8"), edgeMapped.body);
   assert.ok(edgeMapped.body.endsWith("…"));
 });
+
+test("mapping preserves explicit false, defaults unknown labels to sensitive and validates tag shapes", () => {
+  const mapping = compileCallerMapping(callerMappingSchema.parse({
+    title: { path: "title" },
+    body: { path: "body" },
+    sensitive: { path: ["visibility", "fallback"], valueMap: { public: false }, default: true },
+    tags: [{ path: "tags" }, { path: "meta", format: "key-value", keys: ["region", "count"] }],
+  }));
+  const input = { title: "Test", body: "Synthetic", fallback: "public" };
+  const mapped = applyCallerMapping({
+    ...input, visibility: null, tags: ["ops", "  "], meta: { region: null, count: 0, extra: "ignored" },
+  }, mapping);
+  assert.equal(mapped.sensitive, false);
+  assert.deepEqual(mapped.tags, ["ops", "count=0"]);
+  assert.equal(applyCallerMapping({ ...input, visibility: "unknown" }, mapping).sensitive, true);
+  assert.deepEqual(applyCallerMapping({ ...input, tags: "ops" }, mapping).tags, ["ops"]);
+  for (const invalid of [{ tags: ["ok", 1] }, { tags: {} }, { meta: [] }]) {
+    assert.throws(() => applyCallerMapping({ ...input, ...invalid }, mapping), MappingExecutionError);
+  }
+});

@@ -16,6 +16,10 @@ paseo() {
   npm exec --yes --package "@getpaseo/cli@$PASEO_NOTIFY_TEST_CLI_VERSION" -- paseo "$@"
 }
 
+case "${1:-daemon}" in
+  daemon|web|desktop|android|ios) ;;
+  *) exit 2 ;;
+esac
 paseo --version
 paseo daemon config set daemon.listen "$PASEO_NOTIFY_TEST_ENDPOINT" --home "$PASEO_HOME"
 paseo daemon config set daemon.relay.enabled false --home "$PASEO_HOME"
@@ -52,6 +56,17 @@ NODE
 
 package_file="$(npm pack --loglevel=error --ignore-scripts --pack-destination "$PASEO_HOME")"
 tar -xzf "$PASEO_HOME/$package_file" -C "$PASEO_HOME"
+if [[ "${1:-daemon}" != daemon ]]; then
+  paseo daemon config set features.webUi.enabled true --home "$PASEO_HOME"
+fi
 paseo daemon start --home "$PASEO_HOME" --timeout 60
 paseo plugin install "$PASEO_HOME/package" --home "$PASEO_HOME"
-PASEO_NOTIFY_TEST_HOME="$PASEO_HOME" PASEO_NOTIFY_FIXTURE_TOKEN="$FIXTURE_TOKEN" npm run test:daemon
+if [[ "${1:-daemon}" == daemon ]]; then
+  PASEO_NOTIFY_FIXTURE_TOKEN="$FIXTURE_TOKEN" npm run test:daemon
+else
+  PASEO_NOTIFY_FIXTURE_TOKEN="$FIXTURE_TOKEN" node test/clients/seed.mjs
+  case "$1" in
+    web|desktop) node test/clients/screens.mjs "$1" ;;
+    android|ios) bash test/clients/mobile.sh "$1" ;;
+  esac
+fi

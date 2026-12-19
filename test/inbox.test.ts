@@ -374,3 +374,21 @@ test("client inbox-state helpers reconcile epochs/revisions, merge pages, and fo
   assert.deepEqual(relativeTimeParts("2026-12-19T12:00:00.000Z", now), { kind: "hours", count: 3 });
   assert.deepEqual(relativeTimeParts("2026-12-17T15:00:00.000Z", now), { kind: "days", count: 2 });
 });
+
+test("failed Inbox subscribers detach without interrupting healthy clients", async () => {
+  const coordinator = new InboxCoordinator(() => ({ unreadCount: 0, hasCriticalUnread: false }));
+  const signal = new AbortController().signal;
+  const seen: number[] = [];
+  const healthy = coordinator.serveSubscription({ signal, async push(value) { seen.push(value.revision); } });
+  let attempts = 0;
+  await coordinator.serveSubscription({ signal, async push() {
+    attempts++;
+    throw new Error("disconnected");
+  } });
+  coordinator.notifyChanged();
+  coordinator.close();
+  await healthy;
+  await coordinator.serveSubscription({ signal, async push() { attempts++; } });
+  assert.equal(attempts, 1);
+  assert.deepEqual(seen, [0, 1]);
+});
