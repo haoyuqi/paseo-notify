@@ -1,20 +1,23 @@
 import { loadNotificationDetail } from "./detail-retry";
 import { createPdfPreviewUrl } from "./pdf-preview";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { useRpc } from "@getpaseo/plugin/client";
+import { useHosts, useRpc, useTranslation } from "@getpaseo/plugin/client";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, Pressable, ScrollView, Text, View } from "react-native";
-import { DocumentFrame } from "@getpaseo/plugin/client/ui";
+import { DocumentFrame, useToast } from "@getpaseo/plugin/client/ui";
 import {
   attachmentChunkRpc,
-  eventDetailRpc,
-  notificationOpenedRpc,
+  eventDetailV2Rpc,
+  markUnreadRpc,
+  notificationOpenedV2Rpc,
   startConversationRpc,
 } from "../shared/rpc";
 import { getNotificationTapAction, nextAttachmentOffset } from "./notification-routing";
+import { notifyMessages } from "./translations";
 
-type EventDetail = RpcOutput<typeof eventDetailRpc>;
+type DetailV2Result = RpcOutput<typeof eventDetailV2Rpc>;
+type EventDetail = Extract<DetailV2Result, { ok: true }>["event"];
 type Attachment = EventDetail["attachments"][number];
 
 function AttachmentPreview({
@@ -30,6 +33,7 @@ function AttachmentPreview({
   platform: "ios" | "android" | "web";
   requestChunk: (input: RpcInput<typeof attachmentChunkRpc>) => Promise<RpcOutput<typeof attachmentChunkRpc>>;
 }) {
+  const { t } = useTranslation(notifyMessages);
   const [uri, setUri] = useState<string | null>(null);
   const [error, setError] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
@@ -80,9 +84,9 @@ function AttachmentPreview({
       </Text>
       {attachment.mime === "application/pdf" ? error ? (
         <View>
-          <Text accessibilityRole="alert" style={{ color: "#a32626" }}>PDF preview could not be loaded.</Text>
+          <Text accessibilityRole="alert" style={{ color: "#a32626" }}>{t("pdfError")}</Text>
           <Pressable accessibilityRole="button" onPress={() => setRetryCount((count) => count + 1)}>
-            <Text style={{ color: "#315ea8", marginTop: 8 }}>Retry PDF preview</Text>
+            <Text style={{ color: "#315ea8", marginTop: 8 }}>{t("pdfRetry")}</Text>
           </Pressable>
         </View>
       ) : (
@@ -91,12 +95,12 @@ function AttachmentPreview({
             <DocumentFrame url={uri} testID={`pdf-preview-${index}`} />
           </View>
         ) : platform === "web" ? (
-          <Text style={{ color: "#66717c" }}>Loading PDF preview…</Text>
+          <Text style={{ color: "#66717c" }}>{t("pdfLoading")}</Text>
         ) : (
-          <Text style={{ color: "#66717c" }}>PDF preview is unavailable in this mobile client.</Text>
+          <Text style={{ color: "#66717c" }}>{t("pdfMobileUnavailable")}</Text>
         )
       ) : error ? (
-        <Text accessibilityRole="alert" style={{ color: "#a32626" }}>Image preview could not be loaded.</Text>
+        <Text accessibilityRole="alert" style={{ color: "#a32626" }}>{t("imageError")}</Text>
       ) : uri ? (
         <Image
           accessibilityLabel={`Preview of ${attachment.name}`}
@@ -105,50 +109,106 @@ function AttachmentPreview({
           style={{ width: "100%", height: 280, backgroundColor: "#f2f4f6" }}
         />
       ) : (
-        <Text style={{ color: "#66717c" }}>Loading preview…</Text>
+        <Text style={{ color: "#66717c" }}>{t("imageLoading")}</Text>
       )}
     </View>
   );
 }
 
-export function EventDetailScreen({ theme, layout, params, navigation }: PluginScreenProps) {
+export function EventDetailScreen({
+  theme,
+  host,
+  layout,
+  params,
+  navigation,
+  openScreen,
+}: PluginScreenProps) {
+  const { t } = useTranslation(notifyMessages);
+  const toast = useToast();
+  const hosts = useHosts();
+  const hostStatus = hosts.find((entry) => entry.serverId === host.id)?.status ?? "online";
+  const prevHostStatus = useRef(hostStatus);
+
   const latestEventId = useRef(params.eventId);
   latestEventId.current = params.eventId;
-  const getDetail = useRpc(eventDetailRpc);
-  const markOpened = useRpc(notificationOpenedRpc);
+
+  const getDetail = useRpc(eventDetailV2Rpc);
+  const markOpened = useRpc(notificationOpenedV2Rpc);
+  const markUnread = useRpc(markUnreadRpc);
   const requestChunk = useRpc(attachmentChunkRpc);
   const startConversation = useRpc(startConversationRpc);
+
   const [detail, setDetail] = useState<EventDetail | null>(null);
+  const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [confirming, setConfirming] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [markingUnread, setMarkingUnread] = useState(false);
   const [detailRetry, setDetailRetry] = useState(0);
 
   useEffect(() => {
     let active = true;
     setDetail(null);
+    setNotFound(false);
     setConfirming(false);
     setStarting(false);
     setLoading(true);
     setError(null);
     const eventId = params.eventId;
     if (!eventId) {
-      setError("This notification is missing its event ID.");
+      setError(t("missingEventId"));
       setLoading(false);
       return;
     }
     void loadNotificationDetail(() => getDetail({ eventId }), () => active).then(
       (result) => {
         if (!active || !result) return;
-        setDetail(result);
-        setConfirming(getNotificationTapAction(result).kind === "confirm-conversation");
-        if (result.status !== "opened") void markOpened({ eventId }).catch(() => undefined);
+        if (!result.ok) {
+          setNotFound(true);
+          return;
+        }
+        const loaded = result.event;
+        setDetail(loaded);
+        setConfirming(getNotificationTapAction(loaded).kind === "confirm-conversation");
+        if (loaded.status !== "opened" || loaded.unread) {
+          void markOpened({
+            eventId,
+            expectedInboxVersion: loaded.inboxVersion,
+          })
+            .then((openedResult) => {
+              if (!active || !openedResult.opened) return;
+              setDetail((current) =>
+                current && current.id === eventId
+                  ? {
+                      ...current,
+                      status: "opened",
+                      unread: openedResult.unread ?? false,
+                      inboxVersion: openedResult.inboxVersion ?? current.inboxVersion,
+                    }
+                  : current,
+              );
+            })
+            .catch(() => undefined);
+        }
       },
-      () => { if (active) setError("This notification could not be opened. Check your connection and try again."); },
-    ).finally(() => { if (active) setLoading(false); });
+      () => {
+        if (active) setError(t("offlineDetailError"));
+      },
+    ).finally(() => {
+      if (active) setLoading(false);
+    });
     return () => { active = false; };
-  }, [getDetail, markOpened, params.eventId, detailRetry]);
+  }, [getDetail, markOpened, params.eventId, detailRetry, t]);
+
+  // Automatically retry loading when host transitions back online after an error/disconnect.
+  useEffect(() => {
+    const previous = prevHostStatus.current;
+    prevHostStatus.current = hostStatus;
+    if (previous !== "online" && hostStatus === "online" && !detail && !notFound && Boolean(params.eventId)) {
+      setDetailRetry((count) => count + 1);
+    }
+  }, [hostStatus, detail, notFound, params.eventId]);
 
   const visibleDetail = detail?.id === params.eventId ? detail : null;
 
@@ -172,38 +232,108 @@ export function EventDetailScreen({ theme, layout, params, navigation }: PluginS
       if (latestEventId.current === targetEventId) navigation?.openAgent({ agentId: result.conversationId });
     } catch {
       if (latestEventId.current === targetEventId) {
-        setError("The conversation could not be started. The notification details are still available.");
+        setError(t("conversationStartError"));
       }
     } finally {
       if (latestEventId.current === targetEventId) setStarting(false);
     }
   }
 
+  async function handleMarkUnread() {
+    if (!visibleDetail || markingUnread) return;
+    setMarkingUnread(true);
+    try {
+      const result = await markUnread({ eventId: visibleDetail.id });
+      if (result.ok) {
+        toast.show(t("markedUnread"));
+        openScreen({ screenId: "notifications" });
+      }
+    } catch {
+      toast.error(t("offlineDetailError"));
+    } finally {
+      setMarkingUnread(false);
+    }
+  }
+
+  const showConnectingState = !visibleDetail && !notFound && hostStatus === "connecting";
+
   return (
     <ScrollView style={styles.screen} contentContainerStyle={{ paddingBottom: 32 }}>
-      {loading ? <Text style={styles.text}>Loading notification…</Text> : null}
-      {error ? <Text accessibilityRole="alert" style={{ color: "#a32626", marginBottom: 10 }}>{error}</Text> : null}
-      {error && !visibleDetail && Boolean(params.eventId) ? (
-        <Pressable accessibilityRole="button" style={styles.secondaryButton} onPress={() => setDetailRetry((count) => count + 1)}>
-          <Text style={{ ...styles.text, textAlign: "center" }}>Retry</Text>
-        </Pressable>
-      ) : null}
-      {confirming && visibleDetail && !visibleDetail.conversationId ? (
-        <View accessibilityRole="alert" style={{ marginTop: 18, padding: 16, borderRadius: 12, backgroundColor: theme.colors.surface1 }}>
-          <Text style={{ ...styles.text, fontSize: 17, fontWeight: "700" }}>Start an Agent conversation?</Text>
-          <Text style={{ ...styles.text, marginTop: 8 }}>The event details will be shared with the selected model provider.</Text>
-          <Pressable accessibilityRole="button" style={styles.button} onPress={() => void confirmStart()}>
-            <Text style={styles.buttonText}>Confirm and start</Text>
+      {loading && !showConnectingState ? <Text style={styles.text}>{t("loadingNotification")}</Text> : null}
+
+      {showConnectingState ? (
+        <View>
+          <Text style={{ ...styles.text, fontSize: 17, fontWeight: "600" }}>{t("connectingTitle")}</Text>
+          <Text style={{ ...styles.muted, marginTop: 8, lineHeight: 20 }}>{t("connectingDetailDesc")}</Text>
+          <Pressable
+            accessibilityRole="button"
+            style={styles.secondaryButton}
+            onPress={() => openScreen({ screenId: "notifications" })}
+          >
+            <Text style={{ ...styles.text, textAlign: "center" }}>{t("viewAllNotifications")}</Text>
           </Pressable>
-          <Pressable accessibilityRole="button" style={styles.secondaryButton} onPress={() => setConfirming(false)}>
-            <Text style={{ ...styles.text, textAlign: "center" }}>Cancel</Text>
+        </View>
+      ) : notFound ? (
+        <View>
+          <Text style={{ ...styles.text, fontSize: 17, fontWeight: "600" }}>{t("notFoundTitle")}</Text>
+          <Text style={{ ...styles.muted, marginTop: 8, lineHeight: 20 }}>{t("notFoundDesc")}</Text>
+          <Pressable
+            accessibilityRole="button"
+            style={styles.button}
+            onPress={() => openScreen({ screenId: "notifications" })}
+          >
+            <Text style={styles.buttonText}>{t("viewAllNotifications")}</Text>
           </Pressable>
         </View>
       ) : null}
+
+      {!showConnectingState && error ? (
+        <View style={{ marginBottom: 10 }}>
+          <Text accessibilityRole="alert" style={{ color: "#ef4444", marginBottom: 6 }}>{error}</Text>
+          {!visibleDetail && Boolean(params.eventId) ? (
+            <Text style={{ ...styles.muted, lineHeight: 20 }}>{t("offlineDetailHint")}</Text>
+          ) : null}
+        </View>
+      ) : null}
+
+      {!showConnectingState && error && !visibleDetail ? (
+        <View>
+          {Boolean(params.eventId) ? (
+            <Pressable
+              accessibilityRole="button"
+              style={styles.button}
+              onPress={() => setDetailRetry((count) => count + 1)}
+            >
+              <Text style={styles.buttonText}>{t("retry")}</Text>
+            </Pressable>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            style={styles.secondaryButton}
+            onPress={() => openScreen({ screenId: "notifications" })}
+          >
+            <Text style={{ ...styles.text, textAlign: "center" }}>{t("viewAllNotifications")}</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {confirming && visibleDetail && !visibleDetail.conversationId ? (
+        <View accessibilityRole="alert" style={{ marginTop: 18, padding: 16, borderRadius: 12, backgroundColor: theme.colors.surface1 }}>
+          <Text style={{ ...styles.text, fontSize: 17, fontWeight: "700" }}>{t("confirmConversationTitle")}</Text>
+          <Text style={{ ...styles.text, marginTop: 8 }}>{t("confirmConversationBody")}</Text>
+          <Pressable accessibilityRole="button" style={styles.button} onPress={() => void confirmStart()}>
+            <Text style={styles.buttonText}>{t("confirmAndStart")}</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" style={styles.secondaryButton} onPress={() => setConfirming(false)}>
+            <Text style={{ ...styles.text, textAlign: "center" }}>{t("cancel")}</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       {visibleDetail ? (
         <>
-          <Text style={{ ...styles.text, fontSize: 24, fontWeight: "700", marginBottom: 8 }}>{visibleDetail.title}</Text>
-          <Text style={styles.muted}>{visibleDetail.source} · {visibleDetail.severity.toUpperCase()}</Text>
+          <Text style={{ ...styles.text, fontSize: 22, fontWeight: "700", marginBottom: 8 }}>{visibleDetail.title}</Text>
+          <Text style={styles.muted}>{visibleDetail.source} · {visibleDetail.severity}</Text>
           <Text style={{ ...styles.muted, marginTop: 4 }}>{new Date(visibleDetail.occurredAt).toLocaleString()}</Text>
           {visibleDetail.tags.length > 0 ? (
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
@@ -238,21 +368,32 @@ export function EventDetailScreen({ theme, layout, params, navigation }: PluginS
           {visibleDetail.conversationId ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Open existing conversation"
+              accessibilityLabel={t("openConversation")}
               style={styles.button}
               onPress={() => navigation?.openAgent({ agentId: visibleDetail.conversationId! })}
             >
-              <Text style={styles.buttonText}>Open conversation</Text>
+              <Text style={styles.buttonText}>{t("openConversation")}</Text>
             </Pressable>
           ) : !confirming && getNotificationTapAction(visibleDetail).kind === "confirm-conversation" ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Start conversation"
+              accessibilityLabel={t("startConversation")}
               disabled={starting}
               style={styles.button}
               onPress={() => setConfirming(true)}
             >
-              <Text style={styles.buttonText}>{starting ? "Starting conversation…" : "Start conversation"}</Text>
+              <Text style={styles.buttonText}>{starting ? t("startingConversation") : t("startConversation")}</Text>
+            </Pressable>
+          ) : null}
+          {visibleDetail.status !== "failed" ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("markUnread")}
+              disabled={markingUnread}
+              style={styles.secondaryButton}
+              onPress={() => void handleMarkUnread()}
+            >
+              <Text style={{ ...styles.text, textAlign: "center" }}>{t("markUnread")}</Text>
             </Pressable>
           ) : null}
         </>

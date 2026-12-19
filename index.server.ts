@@ -1,8 +1,40 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { isAbsolute, join } from "node:path";
-import { attachmentChunkBytes, attachmentChunkRpc, eventDetailRpc, notificationOpenedRpc, startConversationRpc } from "./shared/rpc.ts";
+import {
+  attachmentChunkBytes,
+  attachmentChunkRpc,
+  eventDetailRpc,
+  eventDetailV2Rpc,
+  eventListRpc,
+  inboxSummaryRpc,
+  inboxUpdatesSubscription,
+  markAllReadRpc,
+  markUnreadRpc,
+  notificationOpenedRpc,
+  notificationOpenedV2Rpc,
+  startConversationRpc,
+} from "./shared/rpc.ts";
 import { loadConfig } from "./server/config.ts";
+import type { StoredEvent } from "./server/event-store.ts";
 import { startRuntime } from "./server/runtime.ts";
+
+function toEventDetailDto(event: StoredEvent) {
+  return {
+    id: event.id,
+    source: event.source,
+    title: event.title,
+    body: event.body,
+    severity: event.severity,
+    occurredAt: event.occurredAt,
+    createdAt: event.createdAt,
+    status: event.status,
+    conversationId: event.conversationId,
+    clickBehavior: event.clickBehavior,
+    sensitive: event.sensitive,
+    tags: event.tags,
+    attachments: event.attachments.map(({ name, mime, size }) => ({ name, mime, size })),
+  };
+}
 
 export default function contribute(server: PluginServerContext) {
   const home = process.env.PASEO_HOME;
@@ -16,23 +48,65 @@ export default function contribute(server: PluginServerContext) {
     opened: Boolean((await started).opened(eventId)),
   }));
 
+  server.handle(notificationOpenedV2Rpc, async ({ eventId, expectedInboxVersion }) => {
+    const event = (await started).opened(eventId, expectedInboxVersion);
+    if (!event) return { opened: false };
+    return {
+      opened: true,
+      unread: event.unread,
+      inboxVersion: event.inboxVersion,
+    };
+  });
+
   server.handle(eventDetailRpc, async ({ eventId }) => {
     const event = (await started).detail(eventId);
     if (!event) throw new Error("Notification not found");
-    return eventDetailRpc.output.parse({
-      id: event.id,
-      source: event.source,
-      title: event.title,
-      body: event.body,
-      severity: event.severity,
-      occurredAt: event.occurredAt,
-      createdAt: event.createdAt,
-      status: event.status,
-      conversationId: event.conversationId,
-      clickBehavior: event.clickBehavior,
-      sensitive: event.sensitive,
-      tags: event.tags,
-      attachments: event.attachments.map(({ name, mime, size }) => ({ name, mime, size })),
+    return eventDetailRpc.output.parse(toEventDetailDto(event));
+  });
+
+  server.handle(eventDetailV2Rpc, async ({ eventId }) => {
+    const event = (await started).detail(eventId);
+    if (!event) return { ok: false as const, reason: "not_found" as const };
+    return eventDetailV2Rpc.output.parse({
+      ok: true,
+      event: {
+        ...toEventDetailDto(event),
+        unread: event.unread,
+        inboxVersion: event.inboxVersion,
+      },
+    });
+  });
+
+  server.handle(eventListRpc, async ({ filter, severity, limit, cursor }) => {
+    const result = (await started).listInbox({ filter, severity, limit, cursor });
+    return eventListRpc.output.parse(result);
+  });
+
+  server.handle(inboxSummaryRpc, async () => {
+    return inboxSummaryRpc.output.parse((await started).inboxSummary());
+  });
+
+  server.handle(inboxUpdatesSubscription, async (_input, context) => {
+    const runtime = await started;
+    if (context.signal.aborted) return;
+    await runtime.serveInboxSubscription({
+      signal: context.signal,
+      push: context.push,
+    });
+  });
+
+  server.handle(markAllReadRpc, async () => {
+    return markAllReadRpc.output.parse((await started).markAllRead());
+  });
+
+  server.handle(markUnreadRpc, async ({ eventId }) => {
+    const result = (await started).markUnread(eventId);
+    if (!result) return { ok: false as const, reason: "not_found" as const };
+    return markUnreadRpc.output.parse({
+      ok: true,
+      unread: true,
+      inboxVersion: result.event.inboxVersion,
+      summary: result.summary,
     });
   });
 

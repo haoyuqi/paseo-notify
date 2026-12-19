@@ -6,8 +6,8 @@
 | --- | --- |
 | `paseo-plugin.json` | Declares the plugin ID, minimum Paseo version (0.20.3), localized descriptions and screenshot paths. |
 | `index.server.ts` | Loads config and per-caller files from the daemon home, starts the runtime, and registers the Paseo RPC handlers. |
-| `index.client.tsx` | Registers the notification detail screen and the notification-open handler. |
-| `shared/rpc.ts` | Defines the typed RPCs for event detail (including `tags`), opening status, conversation creation, and attachment chunks. |
+| `index.client.tsx` | Registers the `notifications` Inbox screen, the `event-detail` screen, the `Paseo Notify` sidebar header item, the global Command Center action, and the notification-open handler. |
+| `shared/rpc.ts` | Defines the typed RPCs and live subscription for Inbox listing (`event.list`), summary (`event.inbox-summary`, `event.inbox-updates`), read-state mutations (`event.mark-all-read`, `event.mark-unread`), versioned event detail/open (`event.detail-v2`, `event.opened-v2`), legacy compatibility (`event.detail`, `event.opened`), conversation creation, and attachment chunks. |
 
 The plugin catalog uses [OVERVIEW.md](../OVERVIEW.md) and [OVERVIEW.zh-CN.md](../OVERVIEW.zh-CN.md) for its English and Simplified Chinese listings. The package includes both files and the screenshots in `assets/`.
 
@@ -24,10 +24,13 @@ The plugin catalog uses [OVERVIEW.md](../OVERVIEW.md) and [OVERVIEW.zh-CN.md](..
 
 The runtime also supports attachment storage and retrieval. The server validates PNG, JPEG, and PDF inputs, with a limit of two files and 4 MiB per file. SQLite stores attachment metadata and a SHA-256 reference. Original bytes are kept in the private `attachments/` directory and retrieved through RPC.
 
-## Opening notifications and conversations
+## Opening notifications, Inbox, and conversations
 
-- [`client/notification-open.ts`](../client/notification-open.ts) records the open and looks up the event. [`client/notification-routing.ts`](../client/notification-routing.ts) chooses the existing Agent or the detail screen.
-- [`client/event-detail.tsx`](../client/event-detail.tsx) shows the event, passive wrapped `tags` chips, attachments, and conversation confirmation.
+- [`server/inbox.ts`](../server/inbox.ts) coordinates runtime `epoch` + `revision` snapshots and non-blocking, coalesced per-subscriber `event.inbox-updates` delivery whenever visible Inbox rows (`accepted` / `opened`) change.
+- [`client/notifications-sidebar-item.tsx`](../client/notifications-sidebar-item.tsx) renders the `Paseo Notify` `SidebarRow` with a live unread badge (highlighted red when an unread `critical` event exists) and host-reconnect recovery.
+- [`client/notification-list.tsx`](../client/notification-list.tsx) renders the localized (`en` / `zh-CN` via [`client/translations.ts`](../client/translations.ts)) Inbox screen with `Unread`/`All` toggle, 4-level severity filter, time grouping, keyset pagination, and `Mark all read`.
+- [`client/notification-open.ts`](../client/notification-open.ts) performs a bounded `event.detail-v2` routing lookup without prematurely marking `opened`, delegating read-state updates to `EventDetailScreen` (except direct reuse of an existing Agent). [`client/notification-routing.ts`](../client/notification-routing.ts) chooses the existing Agent or the detail screen.
+- [`client/event-detail.tsx`](../client/event-detail.tsx) shows the event, passive wrapped `tags` chips, attachments, conversation confirmation, `Mark as unread`, distinct `not_found` vs connection error states, and `useHosts()` auto-retry on reconnect.
 - [`server/conversations.ts`](../server/conversations.ts) resolves `project`, `provider`, `modeId`, and `thinkingOptionId` against daemon defaults and allowed overrides and canonicalizes directories (`realpathSync`). Agent creation uses an event-specific idempotency key and formats the initial message with a fixed safety header, optional snapshotted `Operator instructions:` (`defaults.prompt`), and JSON-serialized `Untrusted event data:`.
 
 ## State and configuration

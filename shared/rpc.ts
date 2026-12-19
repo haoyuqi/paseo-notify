@@ -1,7 +1,59 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
 const eventId = z.string().uuid();
+const severitySchema = z.enum(["info", "warning", "error", "critical"]);
+const clickBehaviorSchema = z.enum(["details", "conversation"]);
+const attachmentSchema = z.strictObject({
+  name: z.string(),
+  mime: z.enum(["image/png", "image/jpeg", "application/pdf"]),
+  size: z.number().int().nonnegative(),
+});
+
+export const inboxSnapshotSchema = z.strictObject({
+  epoch: z.string().min(1),
+  revision: z.number().int().nonnegative(),
+  unreadCount: z.number().int().nonnegative(),
+  hasCriticalUnread: z.boolean(),
+});
+
+export const inboxCursorSchema = z.strictObject({
+  inboxAt: z.string().min(1),
+  id: eventId,
+});
+
+export const inboxItemSchema = z.strictObject({
+  id: eventId,
+  source: z.string(),
+  title: z.string(),
+  bodyPreview: z.string(),
+  severity: severitySchema,
+  occurredAt: z.string(),
+  createdAt: z.string(),
+  inboxAt: z.string(),
+  status: z.enum(["accepted", "opened"]),
+  unread: z.boolean(),
+  sensitive: z.boolean(),
+  conversationId: z.string().nullable(),
+  clickBehavior: clickBehaviorSchema,
+  attachmentCount: z.number().int().nonnegative(),
+});
+
+const eventDetailShape = {
+  id: eventId,
+  source: z.string(),
+  title: z.string(),
+  body: z.string(),
+  severity: severitySchema,
+  occurredAt: z.string(),
+  createdAt: z.string(),
+  status: z.enum(["failed", "accepted", "opened"]),
+  conversationId: z.string().nullable(),
+  clickBehavior: clickBehaviorSchema,
+  sensitive: z.boolean(),
+  tags: z.array(z.string()),
+  attachments: z.array(attachmentSchema),
+};
 
 export const notificationOpenedRpc = defineRpc({
   name: "event.opened",
@@ -9,28 +61,95 @@ export const notificationOpenedRpc = defineRpc({
   output: z.strictObject({ opened: z.boolean() }),
 });
 
+export const notificationOpenedV2Rpc = defineRpc({
+  name: "event.opened-v2",
+  input: z.strictObject({
+    eventId,
+    expectedInboxVersion: z.number().int().nonnegative().optional(),
+  }),
+  output: z.strictObject({
+    opened: z.boolean(),
+    unread: z.boolean().optional(),
+    inboxVersion: z.number().int().nonnegative().optional(),
+  }),
+});
+
 export const eventDetailRpc = defineRpc({
   name: "event.detail",
   input: z.strictObject({ eventId }),
-  output: z.strictObject({
-    id: eventId,
-    source: z.string(),
-    title: z.string(),
-    body: z.string(),
-    severity: z.enum(["info", "warning", "error", "critical"]),
-    occurredAt: z.string(),
-    createdAt: z.string(),
-    status: z.enum(["failed", "accepted", "opened"]),
-    conversationId: z.string().nullable(),
-    clickBehavior: z.enum(["details", "conversation"]),
-    sensitive: z.boolean(),
-    tags: z.array(z.string()),
-    attachments: z.array(z.strictObject({
-      name: z.string(),
-      mime: z.enum(["image/png", "image/jpeg", "application/pdf"]),
-      size: z.number().int().nonnegative(),
-    })),
+  output: z.strictObject(eventDetailShape),
+});
+
+export const eventDetailV2Rpc = defineRpc({
+  name: "event.detail-v2",
+  input: z.strictObject({ eventId }),
+  output: z.discriminatedUnion("ok", [
+    z.strictObject({
+      ok: z.literal(true),
+      event: z.strictObject({
+        ...eventDetailShape,
+        unread: z.boolean(),
+        inboxVersion: z.number().int().nonnegative(),
+      }),
+    }),
+    z.strictObject({
+      ok: z.literal(false),
+      reason: z.literal("not_found"),
+    }),
+  ]),
+});
+
+export const eventListRpc = defineRpc({
+  name: "event.list",
+  input: z.strictObject({
+    filter: z.enum(["all", "unread"]).default("all"),
+    severity: severitySchema.optional(),
+    limit: z.number().int().min(1).max(100).default(30),
+    cursor: inboxCursorSchema.optional(),
   }),
+  output: z.strictObject({
+    items: z.array(inboxItemSchema),
+    nextCursor: inboxCursorSchema.nullable(),
+    summary: inboxSnapshotSchema,
+  }),
+});
+
+export const inboxSummaryRpc = defineRpc({
+  name: "event.inbox-summary",
+  input: z.strictObject({}),
+  output: inboxSnapshotSchema,
+});
+
+export const inboxUpdatesSubscription = defineSubscription({
+  name: "event.inbox-updates",
+  input: z.strictObject({}),
+  event: inboxSnapshotSchema,
+});
+
+export const markAllReadRpc = defineRpc({
+  name: "event.mark-all-read",
+  input: z.strictObject({}),
+  output: z.strictObject({
+    markedCount: z.number().int().nonnegative(),
+    summary: inboxSnapshotSchema,
+  }),
+});
+
+export const markUnreadRpc = defineRpc({
+  name: "event.mark-unread",
+  input: z.strictObject({ eventId }),
+  output: z.discriminatedUnion("ok", [
+    z.strictObject({
+      ok: z.literal(true),
+      unread: z.literal(true),
+      inboxVersion: z.number().int().nonnegative(),
+      summary: inboxSnapshotSchema,
+    }),
+    z.strictObject({
+      ok: z.literal(false),
+      reason: z.literal("not_found"),
+    }),
+  ]),
 });
 
 export const startConversationRpc = defineRpc({

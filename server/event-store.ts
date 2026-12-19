@@ -6,6 +6,7 @@ import type { ConversationOverrides } from './event-input.ts';
 
 export type EventStatus = 'failed' | 'accepted' | 'opened';
 export type ClickBehavior = 'details' | 'conversation';
+export type EventSeverity = 'info' | 'warning' | 'error' | 'critical';
 
 const eventTable = (name: string, ifNotExists = false) => `
   CREATE TABLE ${ifNotExists ? 'IF NOT EXISTS ' : ''}${name} (
@@ -31,6 +32,9 @@ const eventTable = (name: string, ifNotExists = false) => `
     resolved_conversation_target TEXT,
     conversation_prompt TEXT,
     explicit_event_key INTEGER NOT NULL DEFAULT 1,
+    inbox_unread INTEGER NOT NULL DEFAULT 1 CHECK (inbox_unread IN (0, 1)),
+    inbox_version INTEGER NOT NULL DEFAULT 0,
+    inbox_at TEXT,
     UNIQUE (owner_id, idempotency_key)
   )
 `;
@@ -39,7 +43,19 @@ const eventColumns = `
   id, owner_id, idempotency_key, source, title, body, severity, occurred_at,
   status, created_at, accepted_at, opened_at, conversation_id, sensitive,
   tags, click_behavior, attachments, conversation_options, resolved_conversation_target,
-  conversation_prompt, explicit_event_key
+  conversation_prompt, explicit_event_key, inbox_unread, inbox_version, inbox_at
+`;
+
+const inboxIndexesSql = `
+  CREATE INDEX IF NOT EXISTS events_inbox_order
+    ON events (inbox_at DESC, id DESC)
+    WHERE status IN ('accepted', 'opened');
+  CREATE INDEX IF NOT EXISTS events_inbox_unread_order
+    ON events (inbox_at DESC, id DESC)
+    WHERE status IN ('accepted', 'opened') AND inbox_unread = 1;
+  CREATE INDEX IF NOT EXISTS events_inbox_unread_severity
+    ON events (severity)
+    WHERE status IN ('accepted', 'opened') AND inbox_unread = 1;
 `;
 
 export interface AttachmentMetadata {
@@ -89,6 +105,43 @@ export interface StoredEvent {
   resolvedConversationTarget: ResolvedConversationTarget | null;
   conversationPrompt: string | null;
   explicitEventKey: boolean;
+  unread: boolean;
+  inboxVersion: number;
+  inboxAt: string | null;
+}
+
+export interface InboxCursor {
+  inboxAt: string;
+  id: string;
+}
+
+export interface InboxListItem {
+  id: string;
+  source: string;
+  title: string;
+  bodyPreview: string;
+  severity: EventSeverity;
+  occurredAt: string;
+  createdAt: string;
+  inboxAt: string;
+  status: 'accepted' | 'opened';
+  unread: boolean;
+  sensitive: boolean;
+  conversationId: string | null;
+  clickBehavior: ClickBehavior;
+  attachmentCount: number;
+}
+
+export interface InboxListQuery {
+  filter: 'all' | 'unread';
+  severity?: EventSeverity;
+  limit: number;
+  cursor?: InboxCursor;
+}
+
+export interface InboxCounts {
+  unreadCount: number;
+  hasCriticalUnread: boolean;
 }
 
 function parseStoredTags(raw: unknown): string[] {
@@ -194,6 +247,110 @@ export class EventStore {
     return row ? this.toEvent(row) : undefined;
   }
 
+  /** List visible Inbox events (`accepted` and `opened`) in reverse `inbox_at` order with keyset pagination. */
+  listInbox(query: InboxListQuery): { items: InboxListItem[]; nextCursor: InboxCursor | null } {
+    const limit = Math.max(1, Math.min(100, Math.trunc(query.limit)));
+    const conditions = ["status IN ('accepted', 'opened')"];
+    const params: Array<string | number> = [];
+
+    if (query.filter === 'unread') {
+      conditions.push('inbox_unread = 1');
+    }
+    if (query.severity) {
+      conditions.push('severity = ?');
+      params.push(query.severity);
+    }
+    if (query.cursor) {
+      conditions.push('(inbox_at, id) < (?, ?)');
+      params.push(query.cursor.inboxAt, query.cursor.id);
+    }
+    params.push(limit + 1);
+
+    const rows = this.database.prepare(`
+      SELECT
+        id,
+        source,
+        title,
+        substr(body, 1, 160) AS body_preview,
+        severity,
+        occurred_at,
+        created_at,
+        COALESCE(inbox_at, accepted_at, opened_at, created_at) AS inbox_at,
+        status,
+        inbox_unread,
+        sensitive,
+        conversation_id,
+        click_behavior,
+        CASE WHEN json_valid(attachments) THEN json_array_length(attachments) ELSE 0 END AS attachment_count
+      FROM events
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY inbox_at DESC, id DESC
+      LIMIT ?
+    `).all(...params) as Array<Record<string, unknown>>;
+
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const items: InboxListItem[] = pageRows.map((row) => ({
+      id: row.id as string,
+      source: row.source as string,
+      title: row.title as string,
+      bodyPreview: (row.body_preview as string) ?? '',
+      severity: row.severity as EventSeverity,
+      occurredAt: row.occurred_at as string,
+      createdAt: row.created_at as string,
+      inboxAt: row.inbox_at as string,
+      status: row.status as 'accepted' | 'opened',
+      unread: row.inbox_unread === 1,
+      sensitive: row.sensitive === 1,
+      conversationId: (row.conversation_id as string | null) ?? null,
+      clickBehavior: row.click_behavior as ClickBehavior,
+      attachmentCount: Number(row.attachment_count ?? 0),
+    }));
+
+    const last = items.at(-1);
+    return {
+      items,
+      nextCursor: hasMore && last ? { inboxAt: last.inboxAt, id: last.id } : null,
+    };
+  }
+
+  /** Global unread count and critical-unread flag across all visible Inbox events. */
+  inboxCounts(): InboxCounts {
+    const row = this.database.prepare(`
+      SELECT
+        COUNT(*) AS unread_count,
+        COALESCE(SUM(CASE WHEN severity = 'critical' THEN 1 ELSE 0 END), 0) AS critical_unread_count
+      FROM events
+      WHERE status IN ('accepted', 'opened') AND inbox_unread = 1
+    `).get() as { unread_count: number; critical_unread_count: number } | undefined;
+    return {
+      unreadCount: Number(row?.unread_count ?? 0),
+      hasCriticalUnread: Number(row?.critical_unread_count ?? 0) > 0,
+    };
+  }
+
+  /** Mark all currently unread visible Inbox events as read without fabricating `opened_at`. */
+  markAllRead(): number {
+    const result = this.database.prepare(`
+      UPDATE events
+      SET inbox_unread = 0
+      WHERE status IN ('accepted', 'opened') AND inbox_unread = 1
+    `).run();
+    return Number(result.changes);
+  }
+
+  /** Explicitly mark a visible Inbox event unread and bump `inbox_version` to reject stale automatic reads. */
+  markUnread(eventId: string): StoredEvent | undefined {
+    const result = this.database.prepare(`
+      UPDATE events
+      SET inbox_unread = 1,
+          inbox_version = inbox_version + 1
+      WHERE id = ? AND status IN ('accepted', 'opened')
+    `).run(eventId);
+    if (Number(result.changes) === 0) return undefined;
+    return this.getById(eventId);
+  }
+
   /** Count retained unaccepted (`failed`) events separately for explicit-key vs one-shot submissions. */
   countFailedEvents(ownerId: string): {
     caller: number;
@@ -260,8 +417,9 @@ export class EventStore {
   /**
    * Delete daemon-accepted events accepted strictly before the valid cutoff, plus
    * opened one-shot events without `accepted_at` (e.g. lost ack) opened strictly before the cutoff.
+   * Returns the number of deleted visible rows.
    */
-  purgeExpired(before: string, excludeEventIds?: ReadonlySet<string>): void {
+  purgeExpired(before: string, excludeEventIds?: ReadonlySet<string>): number {
     const cutoff = new Date(before);
     if (!Number.isFinite(cutoff.getTime())) {
       throw new RangeError('before must be a valid date');
@@ -269,15 +427,15 @@ export class EventStore {
     const iso = cutoff.toISOString();
     const excluded = excludeEventIds && excludeEventIds.size > 0 ? [...excludeEventIds] : [];
     if (excluded.length === 0) {
-      this.database.prepare(`
+      const result = this.database.prepare(`
         DELETE FROM events
         WHERE accepted_at < ?
            OR (explicit_event_key = 0 AND accepted_at IS NULL AND status = 'opened' AND opened_at < ?)
       `).run(iso, iso);
-      return;
+      return Number(result.changes);
     }
     const placeholders = excluded.map(() => '?').join(', ');
-    this.database.prepare(`
+    const result = this.database.prepare(`
       DELETE FROM events
       WHERE (
         accepted_at < ?
@@ -285,6 +443,7 @@ export class EventStore {
       )
         AND id NOT IN (${placeholders})
     `).run(iso, iso, ...excluded);
+    return Number(result.changes);
   }
 
   /** Content addresses still referenced by retained events, for orphan-file sweeping. */
@@ -307,26 +466,45 @@ export class EventStore {
     return this.get(ownerId, eventId);
   }
 
-  /** Record daemon acceptance without moving an already opened event backwards. */
+  /** Record daemon acceptance without moving an already opened event backwards or undoing read state. */
   markAccepted(ownerId: string, eventId: string): StoredEvent | undefined {
     const now = new Date().toISOString();
     this.database.prepare(`
       UPDATE events
       SET accepted_at = COALESCE(accepted_at, ?),
+          inbox_at = COALESCE(inbox_at, ?),
           status = CASE WHEN status = 'failed' THEN 'accepted' ELSE status END
       WHERE owner_id = ? AND id = ?
-    `).run(now, ownerId, eventId);
+    `).run(now, now, ownerId, eventId);
     return this.get(ownerId, eventId);
   }
 
-  /** Record that the owner opened the event. */
-  markOpened(ownerId: string, eventId: string): StoredEvent | undefined {
+  /**
+   * Record that the owner opened the event.
+   * When `expectedInboxVersion` is provided, only clears `inbox_unread` if `inbox_version` still matches
+   * so delayed automatic reads never overwrite a newer manual mark-unread.
+   */
+  markOpened(ownerId: string, eventId: string, expectedInboxVersion?: number): StoredEvent | undefined {
     const now = new Date().toISOString();
-    this.database.prepare(`
-      UPDATE events
-      SET status = 'opened', opened_at = COALESCE(opened_at, ?)
-      WHERE owner_id = ? AND id = ?
-    `).run(now, ownerId, eventId);
+    if (expectedInboxVersion !== undefined) {
+      this.database.prepare(`
+        UPDATE events
+        SET status = 'opened',
+            opened_at = COALESCE(opened_at, ?),
+            inbox_at = COALESCE(inbox_at, ?),
+            inbox_unread = CASE WHEN inbox_version = ? THEN 0 ELSE inbox_unread END
+        WHERE owner_id = ? AND id = ?
+      `).run(now, now, expectedInboxVersion, ownerId, eventId);
+    } else {
+      this.database.prepare(`
+        UPDATE events
+        SET status = 'opened',
+            opened_at = COALESCE(opened_at, ?),
+            inbox_at = COALESCE(inbox_at, ?),
+            inbox_unread = CASE WHEN status = 'opened' AND inbox_unread = 1 THEN 1 ELSE 0 END
+        WHERE owner_id = ? AND id = ?
+      `).run(now, now, ownerId, eventId);
+    }
     return this.get(ownerId, eventId);
   }
 
@@ -377,14 +555,21 @@ export class EventStore {
         : null,
       conversationPrompt: typeof row.conversation_prompt === 'string' ? row.conversation_prompt : null,
       explicitEventKey: row.explicit_event_key !== 0,
+      unread: row.inbox_unread !== 0,
+      inboxVersion: Number(row.inbox_version ?? 0),
+      inboxAt: typeof row.inbox_at === 'string' ? row.inbox_at : null,
     };
   }
 
-  private ensureColumn(name: string, declaration: string): void {
+  private hasColumn(name: string): boolean {
     const columns = this.database.prepare('PRAGMA table_info(events)').all();
-    if (!columns.some((column) => column.name === name)) {
-      this.database.exec(`ALTER TABLE events ADD COLUMN ${name} ${declaration}`);
-    }
+    return columns.some((column) => column.name === name);
+  }
+
+  private ensureColumn(name: string, declaration: string): boolean {
+    if (this.hasColumn(name)) return false;
+    this.database.exec(`ALTER TABLE events ADD COLUMN ${name} ${declaration}`);
+    return true;
   }
 
   private migrateSchema(): void {
@@ -402,29 +587,57 @@ export class EventStore {
       const row = this.database.prepare(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'",
       ).get();
-      if (!row || /\bfailed\b/i.test(row.sql as string)) {
-        this.database.exec('COMMIT');
-        return;
+
+      if (row && !/\bfailed\b/i.test(row.sql as string)) {
+        this.database.exec(`
+          ${eventTable('events_migrated')};
+          INSERT INTO events_migrated (${eventColumns})
+          SELECT
+            id, owner_id, idempotency_key, source, title, body, severity, occurred_at,
+            CASE
+              WHEN status = 'opened' OR opened_at IS NOT NULL THEN 'opened'
+              WHEN status = 'accepted' OR accepted_at IS NOT NULL THEN 'accepted'
+              ELSE 'failed'
+            END,
+            created_at, accepted_at, opened_at, conversation_id, sensitive,
+            tags, click_behavior, attachments, conversation_options, resolved_conversation_target,
+            conversation_prompt, explicit_event_key,
+            CASE
+              WHEN status = 'opened' OR opened_at IS NOT NULL THEN 0
+              ELSE 1
+            END,
+            0,
+            CASE
+              WHEN status IN ('accepted', 'opened') OR accepted_at IS NOT NULL OR opened_at IS NOT NULL
+                THEN COALESCE(accepted_at, opened_at, created_at)
+              ELSE NULL
+            END
+          FROM events;
+          DROP TABLE events;
+          ALTER TABLE events_migrated RENAME TO events;
+          CREATE INDEX IF NOT EXISTS events_owner_id_id ON events (owner_id, id);
+        `);
+      } else {
+        const addedUnread = this.ensureColumn('inbox_unread', 'INTEGER NOT NULL DEFAULT 1 CHECK (inbox_unread IN (0, 1))');
+        this.ensureColumn('inbox_version', 'INTEGER NOT NULL DEFAULT 0');
+        const addedInboxAt = this.ensureColumn('inbox_at', 'TEXT');
+
+        if (addedUnread) {
+          this.database.exec(`
+            UPDATE events
+            SET inbox_unread = CASE WHEN status = 'opened' THEN 0 ELSE 1 END
+          `);
+        }
+        if (addedUnread || addedInboxAt) {
+          this.database.exec(`
+            UPDATE events
+            SET inbox_at = COALESCE(accepted_at, opened_at, created_at)
+            WHERE status IN ('accepted', 'opened') AND inbox_at IS NULL
+          `);
+        }
       }
 
-      this.database.exec(`
-        ${eventTable('events_migrated')};
-        INSERT INTO events_migrated (${eventColumns})
-        SELECT
-          id, owner_id, idempotency_key, source, title, body, severity, occurred_at,
-          CASE
-            WHEN status = 'opened' OR opened_at IS NOT NULL THEN 'opened'
-            WHEN status = 'accepted' OR accepted_at IS NOT NULL THEN 'accepted'
-            ELSE 'failed'
-          END,
-          created_at, accepted_at, opened_at, conversation_id, sensitive,
-          tags, click_behavior, attachments, conversation_options, resolved_conversation_target,
-          conversation_prompt, explicit_event_key
-        FROM events;
-        DROP TABLE events;
-        ALTER TABLE events_migrated RENAME TO events;
-        CREATE INDEX IF NOT EXISTS events_owner_id_id ON events (owner_id, id);
-      `);
+      this.database.exec(inboxIndexesSql);
       this.database.exec('COMMIT');
     } catch (error) {
       this.database.exec('ROLLBACK');
