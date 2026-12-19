@@ -61,18 +61,22 @@ jobs:
         shell: bash
         run: bash test/run-isolated-daemon.sh
 
+  clients:
+    uses: ./.github/workflows/client-e2e.yml
+
   ci-result:
     name: CI result
     if: always()
-    needs: [checks, paseo-integration]
+    needs: [checks, paseo-integration, clients]
     runs-on: ubuntu-latest
     steps:
       - name: Verify required checks passed
         env:
+          CLIENTS_RESULT: ${{ needs.clients.result }}
           CHECKS_RESULT: ${{ needs.checks.result }}
           PASEO_INTEGRATION_RESULT: ${{ needs.paseo-integration.result }}
         run: |
-          if [ "$CHECKS_RESULT" != "success" ] || [ "$PASEO_INTEGRATION_RESULT" != "success" ]; then
+          if [ "$CLIENTS_RESULT" != "success" ] || [ "$CHECKS_RESULT" != "success" ] || [ "$PASEO_INTEGRATION_RESULT" != "success" ]; then
             echo "One or more required checks failed."
             exit 1
           fi

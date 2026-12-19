@@ -57,3 +57,9 @@ SQLite migrates legacy databases transactionally, adding `tags` (`[]`), `resolve
 - `bash test/run-isolated-daemon.sh` installs an unpacked `npm pack` artifact into a temporary daemon without the checkout's `node_modules`. It disables relay and runs `test/live-daemon.integration.mjs` to verify attachments, silent delivery, redacted previews, pagination, scoped reads and stale mutations across restarts.
 - [CI](../.github/workflows/ci.yml) runs on PRs, pushes to `main`, and merge-group events, and is callable by other workflows. [Daily full test](../.github/workflows/daily-full-test.yml) adds a check against the latest published Paseo CLI.
 - [Release guide](releasing.md) covers GitHub releases, the AI notes API, and npm distribution.
+
+### Client acceptance
+
+The required CI result also waits for [client E2E](../.github/workflows/client-e2e.yml). Each job installs the packed plugin into a fresh daemon, submits two synthetic silent events and exercises the real Paseo UI. Playwright drives independent Chromium sessions (including read-state synchronization) and the Linux Electron package. Maestro drives the Android APK and an unsigned simulator build of the iOS app. The mobile tests use direct loopback connections, with reverse port forwarding on Android.
+
+Use the workflow dispatch to rerun all clients. When updating Paseo, update the CLI version, release asset checksums and simulator source revision together. Physical push delivery, cold launches from system notifications and macOS-specific behavior still require device verification.
