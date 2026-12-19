@@ -580,3 +580,96 @@ test("in-flight one-shot delivery survives retention sweep and unknown-outcome t
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("silent delivery shares quota, publishes unread updates and preserves the original mode across retries", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "notify-silent-"));
+  let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
+  t.after(async () => {
+    await runtime?.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const event = { title: "Fixture", body: "Synthetic report" };
+  // Simulate interruption between persistence and acceptance.
+  const store = new EventStore(join(directory, "events.sqlite"));
+  const pending = store.submit({
+    ...event, ownerId: "example", source: "example", idempotencyKey: "pending",
+    severity: "critical", occurredAt: new Date().toISOString(), silent: true,
+  });
+  store.close();
+
+  const sends: string[] = [];
+  async function start(silent: boolean, allowSilentCritical?: boolean) {
+    const config = parseNotifyConfig({ schemaVersion: 2 }, {
+      example: {
+        schemaVersion: 2,
+        keys: [{ id: "ex0001", tokenHash: hashToken(ownerToken) }],
+        defaults: { silent },
+        policy: { allowSilentCritical },
+      },
+    });
+    runtime = await startRuntime(directory, config, {
+      async send(payload) {
+        sends.push(payload.title);
+        if (sends.length === 1) return { status: "rate_limited" };
+        return { status: "sent", notificationId: "fixture" };
+      },
+    }, { portOverride: 0 });
+    return runtime;
+  }
+
+  async function post(eventKey: string, changes: Record<string, unknown> = {}) {
+    const address = runtime?.address;
+    assert.ok(address);
+    const response = await fetch(`http://${address.host}:${address.port}/v1/notifications`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${ownerToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ ...event, eventKey, ...changes }),
+    });
+    return { status: response.status, data: await response.json() };
+  }
+
+  const first = await start(true);
+  const counts: number[] = [];
+  const controller = new AbortController();
+  const subscription = first.serveInboxSubscription({
+    signal: controller.signal,
+    async push(snapshot) { counts.push(snapshot.unreadCount); },
+  });
+  assert.equal((await post("invalid", { silent: "false" })).status, 400);
+  const denied = await post("blocked", { severity: "critical" });
+  assert.equal(denied.status, 403);
+  assert.equal(denied.data.code, "forbidden_silent_critical");
+  assert.equal((await post("pending", { silent: false })).status, 403);
+  const quiet = await post("quiet");
+  assert.equal(quiet.status, 201);
+  assert.equal(quiet.data.status, "accepted");
+  assert.ok(quiet.data.acceptedAt);
+  assert.equal(quiet.data.rateLimit.remaining, 2);
+  assert.deepEqual(counts, [0, 1]);
+  assert.deepEqual(sends, []);
+  controller.abort();
+  await subscription;
+  assert.equal((await post("push", { silent: false })).status, 429);
+  assert.deepEqual(sends, [event.title]);
+  await first.close();
+
+  const second = await start(false, true);
+  assert.equal(second.detail(quiet.data.id)?.unread, true);
+  const replay = await post("quiet", { silent: false });
+  assert.equal(replay.data.id, quiet.data.id);
+  assert.equal(replay.data.rateLimit.remaining, 3);
+  const retry = await post("pending", { silent: false });
+  assert.equal(retry.data.id, pending.id);
+  assert.equal(retry.data.status, "accepted");
+  assert.equal(second.inboxSummary().hasCriticalUnread, true);
+  assert.deepEqual(sends, [event.title]);
+  assert.equal((await post("push", { silent: true, title: "Changed" })).status, 201);
+  assert.deepEqual(sends, [event.title, event.title]);
+  assert.equal((await post("allowed", { silent: true, severity: "critical" })).status, 201);
+  assert.equal((await post("limited", { silent: true })).status, 429);
+  assert.equal(sends.length, 2);
+  assert.equal(second.inboxSummary().unreadCount, 4);
+  second.sweepNow(new Date(Date.now() + 31 * 86_400_000));
+  assert.equal(second.inboxSummary().unreadCount, 0);
+});

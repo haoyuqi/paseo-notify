@@ -141,7 +141,7 @@ export async function startRuntime(
 
     limits.take(event.ownerId);
     const attempt = Promise.resolve().then(async () => {
-      const result = await sendNotification(notifications, event);
+      const result = event.silent ? "accepted" : await sendNotification(notifications, event);
       if (result === "rate_limited") {
         // Paseo definitively rejected delivery; safe to remove an unretryable one-shot record immediately.
         cleanupOneShotFailure(event);
@@ -284,6 +284,7 @@ export async function startRuntime(
             severity: event.severity,
             occurredAt: event.occurredAt ?? new Date().toISOString(),
             sensitive: effectiveSensitive,
+            silent: event.silent,
             tags: event.tags,
             clickBehavior: event.clickBehavior,
             conversationOptions: event.conversation,

@@ -28,6 +28,7 @@ export interface ResolvedCallerPolicy {
   readonly allowAttachments: boolean;
   readonly maxSeverity: Severity;
   readonly requireSensitive: boolean;
+  readonly allowSilentCritical: boolean;
   readonly conversation: ResolvedCallerConversationPolicy;
 }
 
@@ -75,6 +76,7 @@ export function resolveCallerPolicy(callerId: string, policy?: CallerPolicy): Re
     allowAttachments: policy?.allowAttachments ?? false,
     maxSeverity: policy?.maxSeverity ?? "critical",
     requireSensitive: policy?.requireSensitive ?? false,
+    allowSilentCritical: policy?.allowSilentCritical ?? false,
     conversation: conv
       ? {
         enabled: conv.enabled,

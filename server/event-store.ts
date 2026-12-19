@@ -24,6 +24,7 @@ const eventTable = (name: string, ifNotExists = false) => `
     opened_at TEXT,
     conversation_id TEXT,
     sensitive INTEGER NOT NULL DEFAULT 0,
+    silent INTEGER NOT NULL DEFAULT 0,
     tags TEXT NOT NULL DEFAULT '[]',
     click_behavior TEXT NOT NULL DEFAULT 'details'
       CHECK (click_behavior IN ('details', 'conversation')),
@@ -41,7 +42,7 @@ const eventTable = (name: string, ifNotExists = false) => `
 
 const eventColumns = `
   id, owner_id, idempotency_key, source, title, body, severity, occurred_at,
-  status, created_at, accepted_at, opened_at, conversation_id, sensitive,
+  status, created_at, accepted_at, opened_at, conversation_id, sensitive, silent,
   tags, click_behavior, attachments, conversation_options, resolved_conversation_target,
   conversation_prompt, explicit_event_key, inbox_unread, inbox_version, inbox_at
 `;
@@ -74,6 +75,7 @@ export interface NewEvent {
   severity: string;
   occurredAt: string;
   sensitive?: boolean;
+  silent?: boolean;
   tags?: string[];
   clickBehavior?: ClickBehavior;
   attachments?: AttachmentMetadata[];
@@ -98,6 +100,7 @@ export interface StoredEvent {
   openedAt: string | null;
   conversationId: string | null;
   sensitive: boolean;
+  silent: boolean;
   tags: string[];
   clickBehavior: ClickBehavior;
   attachments: AttachmentMetadata[];
@@ -194,9 +197,9 @@ export class EventStore {
     const result = this.database.prepare(`
       INSERT INTO events (
         id, owner_id, idempotency_key, source, title, body, severity,
-        occurred_at, status, created_at, sensitive, tags, click_behavior, attachments,
+        occurred_at, status, created_at, sensitive, silent, tags, click_behavior, attachments,
         conversation_options, resolved_conversation_target, conversation_prompt, explicit_event_key
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (owner_id, idempotency_key) DO NOTHING
     `).run(
       id,
@@ -209,6 +212,7 @@ export class EventStore {
       input.occurredAt,
       now,
       input.sensitive ? 1 : 0,
+      input.silent ? 1 : 0,
       JSON.stringify(input.tags ?? []),
       input.clickBehavior ?? 'details',
       JSON.stringify(input.attachments ?? []),
@@ -546,6 +550,7 @@ export class EventStore {
       openedAt: row.opened_at as string | null,
       conversationId: row.conversation_id as string | null,
       sensitive: row.sensitive === 1,
+      silent: row.silent === 1,
       tags: parseStoredTags(row.tags),
       clickBehavior: row.click_behavior as ClickBehavior,
       attachments: JSON.parse(row.attachments as string) as AttachmentMetadata[],
@@ -576,6 +581,7 @@ export class EventStore {
     this.database.exec('BEGIN IMMEDIATE');
     try {
       this.ensureColumn('sensitive', 'INTEGER NOT NULL DEFAULT 0');
+      this.ensureColumn('silent', 'INTEGER NOT NULL DEFAULT 0');
       this.ensureColumn('tags', "TEXT NOT NULL DEFAULT '[]'");
       this.ensureColumn('click_behavior', "TEXT NOT NULL DEFAULT 'details'");
       this.ensureColumn('attachments', "TEXT NOT NULL DEFAULT '[]'");
@@ -599,7 +605,7 @@ export class EventStore {
               WHEN status = 'accepted' OR accepted_at IS NOT NULL THEN 'accepted'
               ELSE 'failed'
             END,
-            created_at, accepted_at, opened_at, conversation_id, sensitive,
+            created_at, accepted_at, opened_at, conversation_id, sensitive, silent,
             tags, click_behavior, attachments, conversation_options, resolved_conversation_target,
             conversation_prompt, explicit_event_key,
             CASE

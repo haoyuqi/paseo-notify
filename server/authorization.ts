@@ -11,6 +11,7 @@ import type { StoredEvent } from "./event-store.ts";
 export type ForbiddenCode =
   | "forbidden_source"
   | "forbidden_severity"
+  | "forbidden_silent_critical"
   | "forbidden_attachment"
   | "forbidden_conversation";
 
@@ -38,6 +39,9 @@ export function authorizeBasicSubmission(
   }
   if (SEVERITY_RANK[event.severity] > SEVERITY_RANK[policy.maxSeverity]) {
     return deny("forbidden_severity");
+  }
+  if (event.severity === "critical" && event.silent && !policy.allowSilentCritical) {
+    return deny("forbidden_silent_critical");
   }
   if (event.attachments.length > 0 && !policy.allowAttachments) {
     return deny("forbidden_attachment");
@@ -150,6 +154,9 @@ export function authorizeStoredEventForRetry(
   }
   if (!isSeverity(stored.severity) || SEVERITY_RANK[stored.severity] > SEVERITY_RANK[policy.maxSeverity]) {
     return deny("forbidden_severity");
+  }
+  if (stored.severity === "critical" && stored.silent && !policy.allowSilentCritical) {
+    return deny("forbidden_silent_critical");
   }
   if (stored.attachments.length > 0 && !policy.allowAttachments) {
     return deny("forbidden_attachment");
