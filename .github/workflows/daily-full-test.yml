@@ -16,6 +16,8 @@ jobs:
   full-suite:
     name: Full notification acceptance
     uses: ./.github/workflows/ci.yml
+    with:
+      include_mobile: true
 
   newest-paseo:
     name: Latest Paseo compatibility

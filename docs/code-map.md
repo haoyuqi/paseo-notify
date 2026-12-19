@@ -51,8 +51,15 @@ SQLite migrates legacy databases transactionally, adding `tags` (`[]`), `resolve
 
 ## Verification
 
-- Extract `server` and `shared` from tag `v0.1.1` into a temporary subdirectory of the checkout. Run `node test/upgrade-v011.mjs <extracted-server-directory>` to exercise the old socket runtime, database migration and HTTP restart with isolated state and mock delivery.
+- The required Node checks include the legacy migration fixture pinned to the v0.1.1 commit. To reproduce locally, extract `server` and `shared` from tag `v0.1.1` into a temporary subdirectory of the checkout. Run `node test/upgrade-v011.mjs <extracted-server-directory>` to exercise the old socket runtime, database migration and HTTP restart with isolated state and mock delivery.
 - `npm run check`, `npm test`, and `npm run test:e2e` cover typing, unit behavior, and integrated plugin behavior with synthetic inputs.
-- `bash test/run-isolated-daemon.sh` installs an unpacked `npm pack` artifact into a temporary daemon without the checkout's `node_modules`. It disables relay and runs `test/live-daemon.integration.mjs`.
+- `npm run test:coverage` runs the unit and E2E suites together in CI. Node reports coverage for loaded modules in `client`, `server`, `shared`, both entry points and the release notes script. The screen tests use React Test Renderer with simulated host primitives. TSX line counts are approximate because the test loader transpiles these modules. Verify native rendering, navigation and OS push on paired devices.
+- `bash test/run-isolated-daemon.sh` installs an unpacked `npm pack` artifact into a temporary daemon without the checkout's `node_modules`. It disables relay and runs `test/live-daemon.integration.mjs` to verify attachments, silent delivery, redacted previews, pagination, scoped reads and stale mutations across restarts.
 - [CI](../.github/workflows/ci.yml) runs on PRs, pushes to `main`, and merge-group events, and is callable by other workflows. [Daily full test](../.github/workflows/daily-full-test.yml) adds a check against the latest published Paseo CLI.
 - [Release guide](releasing.md) covers GitHub releases, the AI notes API, and npm distribution.
+
+### Client acceptance
+
+The required CI result also waits for [client E2E](../.github/workflows/client-e2e.yml). PRs, merge groups and pushes to `main` run Web and Linux desktop. Daily full tests, manual client runs and release checks on new `v*` tags also run Android and iOS. Each job installs the packed plugin into a fresh daemon, submits two synthetic silent events and exercises the real Paseo UI. Playwright drives independent Chromium sessions (including read-state synchronization) and the Linux Electron package. Maestro drives the Android APK and an unsigned simulator build of the iOS app. The mobile tests use direct loopback connections, with reverse port forwarding on Android.
+
+Use the workflow dispatch to rerun all clients. When updating Paseo, update the CLI version, release asset checksums and simulator source revision together. Physical push delivery, cold launches from system notifications and macOS-specific behavior still require device verification.

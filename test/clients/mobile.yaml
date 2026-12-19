@@ -1,0 +1,47 @@
+appId: sh.paseo
+---
+- launchApp:
+    clearState: true
+    permissions:
+      all: allow
+- extendedWaitUntil:
+    visible:
+      id: "welcome-direct-connection"
+    timeout: 60000
+- tapOn:
+    id: "welcome-direct-connection"
+- tapOn:
+    id: "direct-host-input"
+- inputText: "${DAEMON_ENDPOINT}"
+- tapOn:
+    id: "direct-host-submit"
+- extendedWaitUntil:
+    visible: ".*paseo-notify.*"
+    timeout: 60000
+- tapOn:
+    id: "plugin-execution-approval-allow"
+- runFlow:
+    when:
+      notVisible:
+        id: "plugin-sidebar-paseo-notify-notifications"
+    commands:
+      - tapOn:
+          id: "menu-button"
+- extendedWaitUntil:
+    visible:
+      id: "plugin-sidebar-paseo-notify-notifications"
+    timeout: 30000
+- tapOn:
+    id: "plugin-sidebar-paseo-notify-notifications"
+- extendedWaitUntil:
+    visible: ".*Private report.*Sensitive content.*"
+    timeout: 30000
+- assertNotVisible: ".*Synthetic detail only.*"
+- tapOn: "Mark read, Build completed"
+- extendedWaitUntil:
+    notVisible: ".*Build completed.*"
+    timeout: 15000
+- tapOn: ".*Private report.*Sensitive content.*"
+- extendedWaitUntil:
+    visible: "Synthetic detail only"
+    timeout: 15000

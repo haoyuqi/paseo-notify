@@ -8,7 +8,7 @@ import { resolve, join } from "node:path";
 import { test } from "node:test";
 import { createHostClient } from "@getpaseo/client/node";
 
-test("the isolated Paseo daemon accepts text, returns attachments, and restores state after restart", { timeout: 90_000 }, async () => {
+test("the isolated Paseo daemon serves attachments and restores delivery and Inbox state after restart", { timeout: 90_000 }, async () => {
   const home = resolve(process.env.PASEO_NOTIFY_TEST_HOME ?? ".local/paseo-test");
   const directory = join(home, "paseo-notify");
   const { listen = {} } = JSON.parse(readFileSync(join(directory, "config.json"), "utf8"));
@@ -66,6 +66,9 @@ test("the isolated Paseo daemon accepts text, returns attachments, and restores 
   });
   const client = connectClient();
   let expectedAfterRestart;
+  let silentId;
+  let expected;
+  const scope = { source: "fixture", severity: "info", query: "quiet" };
   try {
     await client.connect();
     const id = { eventId };
@@ -98,7 +101,42 @@ test("the isolated Paseo daemon accepts text, returns attachments, and restores 
     });
     assert.equal(report.status, 201);
     const reportId = report.body.id;
+    const quiet = await call("POST", path, {
+      ...sample, eventKey: randomUUID(), title: "Quiet update", severity: "info", silent: true,
+    });
+    assert.equal(quiet.status, 201);
+    assert.equal(quiet.body.status, "accepted");
+    silentId = quiet.body.id;
+
+    const rpc = (name, input) => client.invokePluginRpc("paseo-notify", name, input);
+    const first = await rpc("event.list", { filter: "unread", limit: 1, includeSources: true });
+    assert.deepEqual(first.sources, ["fixture"]);
+    assert.equal(first.summary.unreadCount, 2);
+    assert.ok(first.nextCursor);
+    const next = await rpc("event.list", { filter: "unread", limit: 1, cursor: first.nextCursor });
+    assert.equal(next.nextCursor, null);
+    const rows = [...first.items, ...next.items];
+    assert.deepEqual(rows.map(row => row.id).sort(), [reportId, silentId].sort());
+    assert.equal(rows.find(row => row.id === reportId).bodyPreview, "");
+    const matches = await rpc("event.list", scope);
+    assert.deepEqual(matches.items.map(row => row.id), [silentId]);
+    const { epoch, revision } = matches.summary;
+    const batch = await rpc("event.mark-matches-read", { scope, expected: { epoch, revision } });
+    assert.equal(batch.stale, false);
+    assert.equal(batch.markedCount, 1);
+    assert.equal(batch.summary.unreadCount, 1);
+    const read = await rpc("event.detail-v2", { eventId: silentId });
+    assert.equal(read.event.unread, false);
+    assert.equal(read.event.status, "accepted");
+    const restored = await rpc("event.set-unread", {
+      eventId: silentId, unread: true, expectedInboxVersion: read.event.inboxVersion,
+    });
+    assert.equal(restored.updated, true);
+    assert.equal(restored.summary.unreadCount, 2);
+    expected = { epoch: restored.summary.epoch, revision: restored.summary.revision };
+
     const reportDetail = await client.invokePluginRpc("paseo-notify", "event.detail", { eventId: reportId });
+    assert.equal(reportDetail.body, sample.body);
     assert.equal(reportDetail.clickBehavior, "details");
     assert.equal(reportDetail.conversationId, null);
     assert.deepEqual(reportDetail.attachments, attachments.map(({ name, mime, bytes }) => ({ name, mime, size: bytes.length })));
@@ -115,7 +153,7 @@ test("the isolated Paseo daemon accepts text, returns attachments, and restores 
         assert.ok(chunk.length > 0);
         offset += chunk.length;
       }
-      assert.deepEqual(Buffer.concat(decoded), bytes);
+      assert.ok(Buffer.concat(decoded).equals(bytes), "Attachment bytes changed during transfer");
     }
   } finally {
     await client.close();
@@ -134,6 +172,14 @@ test("the isolated Paseo daemon accepts text, returns attachments, and restores 
     const detail = await reconnected.invokePluginRpc("paseo-notify", "event.detail", { eventId });
     assert.equal(detail.body, sample.body);
     assert.equal(detail.status, "opened");
+    const stale = await reconnected.invokePluginRpc("paseo-notify", "event.mark-matches-read", { scope, expected });
+    assert.notEqual(stale.summary.epoch, expected.epoch);
+    assert.equal(stale.stale, true);
+    assert.equal(stale.markedCount, 0);
+    assert.equal(stale.summary.unreadCount, 2);
+    const quiet = await reconnected.invokePluginRpc("paseo-notify", "event.detail-v2", { eventId: silentId });
+    assert.equal(quiet.event.unread, true);
+    assert.equal(quiet.event.status, "accepted");
   } finally {
     await reconnected.close();
   }

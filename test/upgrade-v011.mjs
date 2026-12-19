@@ -46,6 +46,9 @@ try {
   for (let attempt = 0; attempt < 2; attempt++) {
     runtime = await startRuntime(directory, loadConfig(directory), notifications, { portOverride: 0 });
     assert.equal(existsSync(socketPath), false);
+    // A migrated opened event starts read. A manual change must survive the second boot.
+    assert.equal(runtime.detail(id).unread, attempt === 1);
+    if (attempt === 0) assert.ok(runtime.markUnread(id));
     assert.equal(runtime.detail(id).conversationId, "fixture-agent");
     assert.equal(runtime.detail(id).status, "opened");
     assert.equal(runtime.attachment(id, 0, 0, 100).base64, base64);
