@@ -82,6 +82,35 @@ test("inbox excludes failed rows, filters by read status and severity, and pagin
   });
 });
 
+test("batch read uses the listing predicate across pages and leaves other rows untouched", () => {
+  withStore((store) => {
+    const scope = { source: "monitor", severity: "warning", query: "needle" } as const;
+    const matches = { severity: scope.severity, title: "Report", body: "a needle" };
+    const accepted = (key: string, overrides: Partial<NewEvent>) => {
+      const row = store.submit(makeEvent(key, { ...matches, ...overrides }));
+      return store.markAccepted("ops", row.id)!;
+    };
+    const others = [
+      accepted("other-source", { source: "backup" }),
+      accepted("other-level", { severity: "error" }),
+      accepted("other-text", { body: "unrelated" }),
+      store.submit(makeEvent("failed", matches)),
+    ];
+    const expected = Array.from({ length: 31 }, (_, i) => accepted(String(i), {}));
+    const page = store.listInbox({ ...scope, filter: "unread", limit: 30 });
+    assert.ok(page.nextCursor);
+    assert.equal(store.markAllRead(scope), expected.length);
+    assert.equal(store.markAllRead(scope), 0);
+    for (const event of expected) {
+      assert.deepEqual(store.getById(event.id), { ...event, unread: false, inboxVersion: 1 });
+    }
+    for (const event of others) assert.deepEqual(store.getById(event.id), event);
+    assert.equal(store.markAllRead({ source: scope.source }), 2);
+    assert.equal(store.markAllRead({ query: scope.query }), 1);
+    assert.equal(store.markAllRead(), 0);
+  });
+});
+
 test("inline changes guard versions without opening events or overwriting newer decisions", () => {
   withStore((store) => {
     const event = store.submit(makeEvent("linked", { clickBehavior: "conversation" }));
