@@ -95,7 +95,7 @@ test("inbox RPCs, subscription updates, detail-v2, opened-v2, and mark-unread wo
     JSON.stringify({
       schemaVersion: 2,
       keys: [{ id: "inb001", tokenHash }],
-      policy: { maxSeverity: "critical" },
+      policy: { maxSeverity: "critical", allowedSources: ["ops", "database", "backup"] },
     }),
     { mode: 0o600 },
   );

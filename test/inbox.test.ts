@@ -139,6 +139,18 @@ test("inbox search walks ordered partial indexes without a temporary sort", () =
   });
 });
 
+test("sensitive inbox rows retain titles and keep bodies in details only", () => {
+  withStore((store) => {
+    const event = store.submit(makeEvent("redacted", { sensitive: true }));
+    store.markAccepted("ops", event.id);
+    const [item] = store.listInbox({ filter: "all", query: "Body for redacted", limit: 1 }).items;
+    assert.equal(item.sensitive, true);
+    assert.equal(item.title, event.title);
+    assert.equal(item.bodyPreview, "");
+    assert.equal(store.getById(item.id)?.body, event.body);
+  });
+});
+
 test("markAllRead does not fabricate opened_at and markUnread preserves lifecycle and retention semantics", () => {
   withStore((store, dbPath) => {
     const accepted = store.submit(makeEvent("acc-1", { severity: "critical" }));

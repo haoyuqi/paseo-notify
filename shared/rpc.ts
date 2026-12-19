@@ -37,7 +37,7 @@ export const inboxItemSchema = z.strictObject({
   conversationId: z.string().nullable(),
   clickBehavior: clickBehaviorSchema,
   attachmentCount: z.number().int().nonnegative(),
-});
+}).transform((item) => item.sensitive ? { ...item, bodyPreview: "" } : item);
 
 const eventDetailShape = {
   id: eventId,
