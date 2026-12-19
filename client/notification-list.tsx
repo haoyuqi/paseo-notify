@@ -2,8 +2,8 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useHosts, useRpc, useSubscription, useTranslation } from "@getpaseo/plugin/client";
 import { ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import type { RpcOutput } from "@getpaseo/plugin";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AppState, Pressable, Text, View } from "react-native";
 import {
   eventListRpc,
   inboxUpdatesSubscription,
@@ -17,6 +17,7 @@ import {
   relativeTimeParts,
   type DayBucket,
 } from "./inbox-state";
+import { refreshInboxPages, sameRevision } from "./inbox-pages";
 import { notifyMessages, severityKeys } from "./translations";
 
 type ListOutput = RpcOutput<typeof eventListRpc>;
@@ -59,6 +60,10 @@ export function NotificationListScreen({
   const [markingAll, setMarkingAll] = useState(false);
   const [loadError, setLoadError] = useState(false);
 
+  const [now, setNow] = useState(Date.now);
+  const loadedItems = useRef<InboxItem[]>([]);
+  const pageSnapshot = useRef<InboxSnapshot | null>(null);
+  const refreshing = useRef(false);
   const requestSeq = useRef(0);
   const loadedSnapshotRef = useRef<InboxSnapshot | null>(null);
   const refreshTriggerRef = useRef<() => void>(() => {});
@@ -66,25 +71,34 @@ export function NotificationListScreen({
   const fetchFirstPage = useCallback(
     async (options?: { silent?: boolean }) => {
       const seq = (requestSeq.current += 1);
+      refreshing.current = true;
       setLoadingMore(false);
       if (!options?.silent) {
         setLoading(true);
         setLoadError(false);
       }
       try {
-        const result = await listEvents({
-          filter: readFilter,
-          severity: severityFilter === "all" ? undefined : severityFilter,
-          limit: 30,
-        });
-        if (requestSeq.current !== seq) return;
+        const result = await refreshInboxPages(
+          loadedItems.current,
+          (limit, cursor) => listEvents({
+            filter: readFilter,
+            severity: severityFilter === "all" ? undefined : severityFilter,
+            limit,
+            cursor,
+          }),
+          () => requestSeq.current === seq,
+        );
+        if (!result || requestSeq.current !== seq) return;
+        const latest = loadedSnapshotRef.current;
+        if (latest?.epoch === result.summary.epoch && latest.revision > result.summary.revision) {
+          setLoadError(true);
+          return;
+        }
+        loadedItems.current = result.items;
+        pageSnapshot.current = loadedSnapshotRef.current = result.summary;
         setItems(result.items);
         setNextCursor(result.nextCursor);
-        setSummary((current) => {
-          const reconciled = reconcileInboxSnapshot(current, result.summary);
-          loadedSnapshotRef.current = reconciled.snapshot;
-          return reconciled.snapshot;
-        });
+        setSummary(result.summary);
         setHasLoadedOnce(true);
         setLoadError(false);
       } catch {
@@ -92,6 +106,7 @@ export function NotificationListScreen({
         setLoadError(true);
       } finally {
         if (requestSeq.current === seq) {
+          refreshing.current = false;
           setLoading(false);
         }
       }
@@ -109,11 +124,34 @@ export function NotificationListScreen({
   }, [host.id]);
 
   useEffect(() => {
+    loadedItems.current = [];
+    pageSnapshot.current = null;
     setItems([]);
     setNextCursor(null);
     setHasLoadedOnce(false);
     void fetchFirstPage();
+    return () => { requestSeq.current += 1; };
   }, [fetchFirstPage, host.id]);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    function tick() {
+      const current = Date.now();
+      setNow(current);
+      timer = setTimeout(tick, 60_000 - (current % 60_000));
+    }
+    tick();
+    const subscription = AppState?.addEventListener("change", (state) => {
+      if (state !== "active") return;
+      clearTimeout(timer);
+      tick();
+      refreshTriggerRef.current();
+    });
+    return () => {
+      clearTimeout(timer);
+      subscription?.remove();
+    };
+  }, []);
 
   // Auto-refresh when host transitions back online.
   useEffect(() => {
@@ -124,7 +162,7 @@ export function NotificationListScreen({
     }
   }, [hostStatus]);
 
-  // Live subscription: reconcile snapshot and refresh first page on new revision/epoch.
+  // Live subscription: reconcile snapshot and refresh loaded pages on new revision/epoch.
   const onInboxUpdate = useCallback((incoming: InboxSnapshot) => {
     const reconciled = reconcileInboxSnapshot(loadedSnapshotRef.current, incoming);
     if (!reconciled.changed) return;
@@ -136,8 +174,8 @@ export function NotificationListScreen({
   useSubscription(inboxUpdatesSubscription, SUBSCRIPTION_INPUT, onInboxUpdate);
 
   async function handleLoadMore() {
-    if (!nextCursor || loadingMore || loading) return;
-    const seq = requestSeq.current;
+    if (!nextCursor || loadingMore || loading || refreshing.current) return;
+    const seq = ++requestSeq.current;
     setLoadingMore(true);
     try {
       const result = await listEvents({
@@ -147,7 +185,12 @@ export function NotificationListScreen({
         cursor: nextCursor,
       });
       if (seq !== requestSeq.current) return;
-      setItems((prev) => mergeInboxPages(prev, result.items));
+      if (!pageSnapshot.current || !sameRevision(pageSnapshot.current, result.summary)) {
+        refreshTriggerRef.current();
+        return;
+      }
+      loadedItems.current = mergeInboxPages(loadedItems.current, result.items);
+      setItems(loadedItems.current);
       setNextCursor(result.nextCursor);
       setSummary((current) => reconcileInboxSnapshot(current, result.summary).snapshot);
     } catch {
@@ -187,7 +230,7 @@ export function NotificationListScreen({
   }
 
   function formatRelative(iso: string): string {
-    const parts = relativeTimeParts(iso);
+    const parts = relativeTimeParts(iso, now);
     if (parts.kind === "justNow") return t("justNow");
     if (parts.kind === "minutes") return t("minutesAgo", { count: parts.count });
     if (parts.kind === "hours") return t("hoursAgo", { count: parts.count });
@@ -205,7 +248,7 @@ export function NotificationListScreen({
   const grouped = useMemo(() => {
     const out: Array<{ bucket: DayBucket; items: InboxItem[] }> = [];
     for (const item of items) {
-      const bucket = dayBucketKey(item.inboxAt);
+      const bucket = dayBucketKey(item.inboxAt, now);
       const last = out.at(-1);
       if (last && last.bucket === bucket) {
         last.items.push(item);
@@ -214,7 +257,7 @@ export function NotificationListScreen({
       }
     }
     return out;
-  }, [items]);
+  }, [items, now]);
 
   const padH = layout.compact ? 16 : 24;
 
@@ -393,6 +436,7 @@ export function NotificationListScreen({
       <ScrollView
         key={`${host.id}:${readFilter}:${severityFilter}`}
         style={{ flex: 1 }}
+        maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 8 }}
         contentContainerStyle={{ paddingBottom: 32 }}
       >
         {loading && !hasLoadedOnce ? (
@@ -465,7 +509,7 @@ export function NotificationListScreen({
         ) : (
           <>
             {grouped.map((group, index) => (
-              <View key={group.bucket}>
+              <Fragment key={group.bucket}>
                 <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
                   <Text style={styles.groupHeader}>{bucketLabel(group.bucket)}</Text>
                   {index === 0 && unreadCount > 0 && severityFilter === "all" && hostStatus === "online" ? (
@@ -480,6 +524,7 @@ export function NotificationListScreen({
                   ) : null}
                 </View>
                 {group.items.map((item) => {
+                  const preview = item.sensitive ? t("sensitivePreview") : item.bodyPreview;
                   const metaParts = [item.source];
                   if (item.attachmentCount === 1) metaParts.push(t("attachmentOne"));
                   else if (item.attachmentCount > 1) {
@@ -492,7 +537,7 @@ export function NotificationListScreen({
                       key={item.id}
                       accessibilityRole="button"
                       accessibilityLabel={[item.unread && t("unread"), item.title, severityLabel(item.severity),
-                        ...metaParts, formatRelative(item.inboxAt), item.bodyPreview].filter(Boolean).join(", ")}
+                        ...metaParts, formatRelative(item.inboxAt), preview].filter(Boolean).join(", ")}
                       style={({ pressed }) => [styles.row, pressed && { backgroundColor: theme.colors.surface1 }]}
                       onPress={() => handleOpenItem(item)}
                     >
@@ -515,9 +560,9 @@ export function NotificationListScreen({
                           </Text>
                           <Text style={styles.time}>{formatRelative(item.inboxAt)}</Text>
                         </View>
-                        {item.bodyPreview ? (
+                        {preview ? (
                           <Text numberOfLines={2} style={styles.preview}>
-                            {item.bodyPreview}
+                            {preview}
                           </Text>
                         ) : null}
                         <View style={{ marginTop: 7, flexDirection: "row", gap: 8, alignItems: "center" }}>
@@ -539,7 +584,7 @@ export function NotificationListScreen({
                     </Pressable>
                   );
                 })}
-              </View>
+              </Fragment>
             ))}
             {nextCursor ? (
               <View style={{ padding: 16, alignItems: "center" }}>

@@ -53,9 +53,9 @@ export function dayBucketKey(isoTimestamp: string, nowMs = Date.now()): DayBucke
   if (!Number.isFinite(ts)) return "earlier";
   const now = new Date(nowMs);
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const oneDay = 86_400_000;
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
   if (ts >= startOfToday) return "today";
-  if (ts >= startOfToday - oneDay) return "yesterday";
+  if (ts >= yesterday) return "yesterday";
   return "earlier";
 }
 

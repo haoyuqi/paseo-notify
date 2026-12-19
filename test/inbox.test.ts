@@ -82,6 +82,18 @@ test("inbox excludes failed rows, filters by read status and severity, and pagin
   });
 });
 
+test("sensitive inbox rows retain titles and keep bodies in details only", () => {
+  withStore((store) => {
+    const event = store.submit(makeEvent("redacted", { sensitive: true }));
+    store.markAccepted("ops", event.id);
+    const [item] = store.listInbox({ filter: "all", limit: 1 }).items;
+    assert.equal(item.sensitive, true);
+    assert.equal(item.title, event.title);
+    assert.equal(item.bodyPreview, "");
+    assert.equal(store.getById(item.id)?.body, event.body);
+  });
+});
+
 test("markAllRead does not fabricate opened_at and markUnread preserves lifecycle and retention semantics", () => {
   withStore((store, dbPath) => {
     const accepted = store.submit(makeEvent("acc-1", { severity: "critical" }));
