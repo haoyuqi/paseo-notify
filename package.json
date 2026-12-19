@@ -28,6 +28,7 @@
     "check": "tsc --noEmit",
     "test": "node --test test/*.test.ts .github/scripts/*.test.mjs",
     "test:e2e": "node --test test/*.e2e.ts",
+    "test:coverage": "node --experimental-test-coverage --test-coverage-include='{client,server,shared}/*.ts*' --test-coverage-include='index.*' --test-coverage-include='.github/scripts/release-notes.mjs' --test test/*.test.ts .github/scripts/*.test.mjs test/*.e2e.ts",
     "test:daemon": "node --test test/live-daemon.integration.mjs"
   },
   "devDependencies": {

@@ -59,3 +59,26 @@ test("a clock tick updates both relative time and the local calendar day", () =>
   assert.equal(dayBucketKey(iso, next), "yesterday");
   assert.deepEqual(relativeTimeParts(iso, next), { kind: "minutes", count: 1 });
 });
+
+test("refresh drops mixed revisions and preserves source choices when a window shrinks", async () => {
+  const previous = Array.from({ length: 101 }, (_, i) => row(101 - i));
+  const first = {
+    items: previous.slice(0, 100), nextCursor: { id: row(2).id, inboxAt }, sources: ["fixture"], summary,
+  };
+  const last = { items: [], nextCursor: null, summary };
+  await assert.rejects(refreshInboxPages(previous, async (_, cursor) => cursor
+    ? { ...last, summary: { ...summary, revision: 2 } }
+    : first, () => true), /Inbox changed/);
+
+  const page = await refreshInboxPages(previous, async (_, cursor) => cursor ? last : first, () => true);
+  assert.deepEqual(page, { ...first, nextCursor: null });
+});
+
+test("relative time handles future dates, invalid timestamps and full-day boundaries", () => {
+  const now = Date.parse(inboxAt);
+  assert.equal(dayBucketKey("invalid", now), "earlier");
+  assert.deepEqual(relativeTimeParts("invalid", now), { kind: "justNow" });
+  assert.deepEqual(relativeTimeParts(inboxAt, now - 60_000), { kind: "justNow" });
+  assert.deepEqual(relativeTimeParts(inboxAt, now + 86_399_999), { kind: "hours", count: 23 });
+  assert.deepEqual(relativeTimeParts(inboxAt, now + 86_400_000), { kind: "days", count: 1 });
+});

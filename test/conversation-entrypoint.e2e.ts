@@ -5,13 +5,12 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server.ts";
 import { getNotificationTapAction } from "../client/notification-routing.ts";
 import { hashToken } from "../server/auth.ts";
 import { EventStore } from "../server/event-store.ts";
-import { eventDetailRpc, startConversationRpc } from "../shared/rpc.ts";
+import { eventDetailRpc, inboxSummaryRpc, startConversationRpc } from "../shared/rpc.ts";
 
 type Contract = { name: string; input: { parse(value: unknown): unknown }; output: { parse(value: unknown): unknown } };
 type Handler = (input: unknown, context: unknown) => Promise<unknown>;
@@ -157,21 +156,13 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
     });
   }
 
-  // Wait briefly for HTTP listener to bind
-  let eventId = "";
-  for (let attempt = 0; attempt < 50; attempt++) {
-    try {
-      eventId = await submitEvent({
-        eventKey: "conversation-fixture", source: "fixture", title: "Test", body: "Synthetic conversation context",
-        tags: ["ops"],
-        clickBehavior: "conversation", conversation: { project: "reports", provider: "fixture/model", modeId: "review", thinkingOptionId: "low" }, occurredAt: "2026-01-01T00:00:00Z",
-      });
-      break;
-    } catch {
-      await delay(20);
-    }
-  }
-  assert.ok(eventId);
+  // The RPC resolves only after runtime startup. Never retry a failed HTTP assertion.
+  await invoke(inboxSummaryRpc, {});
+  const eventId = await submitEvent({
+    eventKey: "conversation-fixture", source: "fixture", title: "Test", body: "Synthetic conversation context",
+    tags: ["ops"],
+    clickBehavior: "conversation", conversation: { project: "reports", provider: "fixture/model", modeId: "review", thinkingOptionId: "low" }, occurredAt: "2026-01-01T00:00:00Z",
+  });
 
   const detailsEventId = await submitEvent({
     eventKey: "details-fixture", source: "fixture", title: "Details only", body: "No agent",

@@ -5,7 +5,6 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server.ts";
 import { hashToken } from "../server/auth.ts";
@@ -141,7 +140,7 @@ test("inbox RPCs, subscription updates, detail-v2, opened-v2, and mark-unread wo
   );
 
   // Wait for runtime + initial snapshot
-  await delay(50);
+  await t.waitFor(() => assert.ok(pushed.length > 0), { timeout: 5000 });
   assert.equal(pushed.length, 1);
   assert.equal(pushed[0]?.unreadCount, 0);
   assert.equal(pushed[0]?.hasCriticalUnread, false);
@@ -167,7 +166,7 @@ test("inbox RPCs, subscription updates, detail-v2, opened-v2, and mark-unread wo
   assert.equal(infoRes.status, 201);
   const infoId = infoRes.json.id as string;
 
-  await delay(30);
+  await t.waitFor(() => assert.equal(pushed.at(-1)?.unreadCount, 2), { timeout: 5000 });
   const latestPush = pushed.at(-1);
   assert.equal(latestPush?.unreadCount, 2);
   assert.equal(latestPush?.hasCriticalUnread, true);

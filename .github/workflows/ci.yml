@@ -28,10 +28,19 @@ jobs:
         run: npm ci
       - name: Typecheck
         run: npm run check
-      - name: Unit tests
-        run: npm test
-      - name: End-to-end tests
-        run: npm run test:e2e
+      - name: Unit, client screen and end-to-end tests with coverage
+        run: npm run test:coverage
+      - name: Check out the v0.1.1 migration fixture
+        uses: actions/checkout@v4
+        with:
+          ref: 33ecc0eccfcd90b5da17c3f01a4234e91ca23567
+          path: .legacy-fixture
+          sparse-checkout: |
+            server
+            shared
+          persist-credentials: false
+      - name: Verify socket migration and HTTP restart
+        run: node test/upgrade-v011.mjs .legacy-fixture/server
 
   paseo-integration:
     name: Paseo integration

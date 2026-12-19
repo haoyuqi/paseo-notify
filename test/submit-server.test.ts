@@ -302,3 +302,22 @@ test('rejects POST without Content-Length or Transfer-Encoding with 411', async 
     assert.match(rawResponse, /"code":"length_required"/);
   });
 });
+
+test('chunked submissions enforce the caller byte limit and reject declared trailers', async () => {
+  await withServer(async (address) => {
+    const post = (body: string, rawHeaders = {}) =>
+      send(address, 'POST', '/v1/notifications', { token: tokenA, chunked: true, body, rawHeaders });
+    const large = await post(JSON.stringify({ data: 'é'.repeat(128 * 1024) }));
+    assert.equal(large.status, 413);
+    assert.equal(large.body.code, 'payload_too_large');
+    assert.equal(large.headers.connection, 'close');
+    const trailer = await post('{}', { trailer: 'X-Extra' });
+    assert.equal(trailer.status, 400);
+    assert.equal(trailer.headers.connection, 'close');
+    const lookup = await send(address, 'GET', '/v1/notifications/' + eventUuid, {
+      token: tokenA, body: '{}',
+    });
+    assert.equal(lookup.status, 400);
+    assert.equal((await post('{}')).status, 201);
+  });
+});
