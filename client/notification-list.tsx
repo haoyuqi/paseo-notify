@@ -1,13 +1,14 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useHosts, useRpc, useSubscription, useTranslation } from "@getpaseo/plugin/client";
-import { ScrollView, useToast } from "@getpaseo/plugin/client/ui";
+import { FlatList, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import type { RpcOutput } from "@getpaseo/plugin";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AppState, Pressable, Text, View } from "react-native";
 import {
+  MAX_INBOX_QUERY,
   eventListRpc,
   inboxUpdatesSubscription,
-  markAllReadRpc,
+  markMatchesReadRpc,
   setUnreadRpc,
   notificationOpenedV2Rpc,
 } from "../shared/rpc";
@@ -18,6 +19,7 @@ import {
   relativeTimeParts,
   type DayBucket,
 } from "./inbox-state";
+import { refreshInboxPages, sameRevision } from "./inbox-pages";
 import { notifyMessages, severityKeys } from "./translations";
 
 type ListOutput = RpcOutput<typeof eventListRpc>;
@@ -30,7 +32,12 @@ type SeverityFilter = "all" | "critical" | "error" | "warning" | "info";
 const SUBSCRIPTION_INPUT = {} as const;
 const SEVERITY_OPTIONS: readonly SeverityFilter[] = ["all", "critical", "error", "warning", "info"];
 
-export function NotificationListScreen({
+export function NotificationListScreen(props: PluginScreenProps) {
+  // Never send a previous host's private search to a newly selected host.
+  return <HostInbox key={props.host.id} {...props} />;
+}
+
+function HostInbox({
   theme,
   host,
   layout,
@@ -45,22 +52,60 @@ export function NotificationListScreen({
 
   const listEvents = useRpc(eventListRpc);
   const setUnread = useRpc(setUnreadRpc);
-  const markAllRead = useRpc(markAllReadRpc);
+  const markMatchesRead = useRpc(markMatchesReadRpc);
   const markOpened = useRpc(notificationOpenedV2Rpc);
 
   const [readFilter, setReadFilter] = useState<ReadFilter>("unread");
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all");
-  const [severityMenuOpen, setSeverityMenuOpen] = useState(false);
+  const [menu, setMenu] = useState<"severity" | "source" | null>(null);
+  const severityMenuOpen = menu === "severity";
+  const [sources, setSources] = useState<string[]>([]);
+  const [source, setSource] = useState<string>();
+  const [searchText, setSearchText] = useState("");
+  const [query, setQuery] = useState("");
+  const hasFilters = severityFilter !== "all" || source !== undefined || query !== "";
+  const searchPending = searchText.trim() !== query;
+
+  useEffect(() => {
+    const next = searchText.trim();
+    if (!next) {
+      setQuery("");
+      return;
+    }
+    const timer = setTimeout(() => setQuery(next), 300);
+    return () => clearTimeout(timer);
+  }, [searchText]);
+
+  function clearFilters() {
+    setMenu(null);
+    setSeverityFilter("all");
+    setSource(undefined);
+    setSearchText("");
+    setQuery("");
+    setReadFilter("all");
+  }
+
+  const filters = useMemo(() => ({
+    filter: readFilter,
+    severity: severityFilter === "all" ? undefined : severityFilter,
+    source,
+    query: query || undefined,
+  }), [readFilter, severityFilter, source, query]);
 
   const [items, setItems] = useState<InboxItem[]>([]);
   const [nextCursor, setNextCursor] = useState<InboxCursor | null>(null);
   const [summary, setSummary] = useState<InboxSnapshot | null>(null);
-  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  const [loadedFilters, setLoadedFilters] = useState<typeof filters | null>(null);
+  const hasLoadedOnce = loadedFilters === filters;
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [loadError, setLoadError] = useState(false);
 
+  const [now, setNow] = useState(Date.now);
+  const loadedItems = useRef<InboxItem[]>([]);
+  const pageSnapshot = useRef<InboxSnapshot | null>(null);
+  const refreshing = useRef(false);
   const requestSeq = useRef(0);
   const loadedSnapshotRef = useRef<InboxSnapshot | null>(null);
   const refreshTriggerRef = useRef<() => void>(() => {});
@@ -68,37 +113,48 @@ export function NotificationListScreen({
   const fetchFirstPage = useCallback(
     async (options?: { silent?: boolean }) => {
       const seq = (requestSeq.current += 1);
+      refreshing.current = true;
       setLoadingMore(false);
       if (!options?.silent) {
         setLoading(true);
         setLoadError(false);
       }
       try {
-        const result = await listEvents({
-          filter: readFilter,
-          severity: severityFilter === "all" ? undefined : severityFilter,
-          limit: 30,
-        });
-        if (requestSeq.current !== seq) return;
+        const result = await refreshInboxPages(
+          loadedItems.current,
+          (limit, cursor) => listEvents({
+            ...filters,
+            includeSources: !cursor,
+            limit,
+            cursor,
+          }),
+          () => requestSeq.current === seq,
+        );
+        if (!result || requestSeq.current !== seq) return;
+        const latest = loadedSnapshotRef.current;
+        if (latest?.epoch === result.summary.epoch && latest.revision > result.summary.revision) {
+          setLoadError(true);
+          return;
+        }
+        loadedItems.current = result.items;
+        pageSnapshot.current = loadedSnapshotRef.current = result.summary;
+        setSources(result.sources ?? []);
         setItems(result.items);
         setNextCursor(result.nextCursor);
-        setSummary((current) => {
-          const reconciled = reconcileInboxSnapshot(current, result.summary);
-          loadedSnapshotRef.current = reconciled.snapshot;
-          return reconciled.snapshot;
-        });
-        setHasLoadedOnce(true);
+        setSummary(result.summary);
+        setLoadedFilters(filters);
         setLoadError(false);
       } catch {
         if (requestSeq.current !== seq) return;
         setLoadError(true);
       } finally {
         if (requestSeq.current === seq) {
+          refreshing.current = false;
           setLoading(false);
         }
       }
     },
-    [listEvents, readFilter, severityFilter],
+    [listEvents, filters],
   );
 
   refreshTriggerRef.current = () => {
@@ -106,16 +162,34 @@ export function NotificationListScreen({
   };
 
   useEffect(() => {
-    setSummary(null);
-    loadedSnapshotRef.current = null;
-  }, [host.id]);
-
-  useEffect(() => {
+    loadedItems.current = [];
+    pageSnapshot.current = null;
     setItems([]);
     setNextCursor(null);
-    setHasLoadedOnce(false);
+    setLoadedFilters(null);
     void fetchFirstPage();
+    return () => { requestSeq.current += 1; };
   }, [fetchFirstPage, host.id]);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    function tick() {
+      const current = Date.now();
+      setNow(current);
+      timer = setTimeout(tick, 60_000 - (current % 60_000));
+    }
+    tick();
+    const subscription = AppState?.addEventListener("change", (state) => {
+      if (state !== "active") return;
+      clearTimeout(timer);
+      tick();
+      refreshTriggerRef.current();
+    });
+    return () => {
+      clearTimeout(timer);
+      subscription?.remove();
+    };
+  }, []);
 
   // Auto-refresh when host transitions back online.
   useEffect(() => {
@@ -126,7 +200,7 @@ export function NotificationListScreen({
     }
   }, [hostStatus]);
 
-  // Live subscription: reconcile snapshot and refresh first page on new revision/epoch.
+  // Live subscription: reconcile snapshot and refresh loaded pages on new revision/epoch.
   const onInboxUpdate = useCallback((incoming: InboxSnapshot) => {
     const reconciled = reconcileInboxSnapshot(loadedSnapshotRef.current, incoming);
     if (!reconciled.changed) return;
@@ -138,18 +212,22 @@ export function NotificationListScreen({
   useSubscription(inboxUpdatesSubscription, SUBSCRIPTION_INPUT, onInboxUpdate);
 
   async function handleLoadMore() {
-    if (!nextCursor || loadingMore || loading) return;
-    const seq = requestSeq.current;
+    if (!nextCursor || loadingMore || loading || refreshing.current) return;
+    const seq = ++requestSeq.current;
     setLoadingMore(true);
     try {
       const result = await listEvents({
-        filter: readFilter,
-        severity: severityFilter === "all" ? undefined : severityFilter,
+        ...filters,
         limit: 30,
         cursor: nextCursor,
       });
       if (seq !== requestSeq.current) return;
-      setItems((prev) => mergeInboxPages(prev, result.items));
+      if (!pageSnapshot.current || !sameRevision(pageSnapshot.current, result.summary)) {
+        refreshTriggerRef.current();
+        return;
+      }
+      loadedItems.current = mergeInboxPages(loadedItems.current, result.items);
+      setItems(loadedItems.current);
       setNextCursor(result.nextCursor);
       setSummary((current) => reconcileInboxSnapshot(current, result.summary).snapshot);
     } catch {
@@ -159,10 +237,14 @@ export function NotificationListScreen({
     }
   }
 
-  const actionsDisabled = pendingAction !== null || hostStatus !== "online" || loading || loadError;
+  const actionsDisabled = pendingAction !== null || hostStatus !== "online" || loading || loadError ||
+    searchPending || !hasLoadedOnce;
+  const batchLabel = !hasFilters ? t("markAllRead")
+    : source && !query && severityFilter === "all" ? t("markSourceRead") : t("markMatchesRead");
 
   async function handleReadAction(item?: InboxItem) {
-    if (actionsDisabled) return;
+    const page = pageSnapshot.current;
+    if (actionsDisabled || !page) return;
     setPendingAction(item?.id ?? "all");
     try {
       if (item) {
@@ -173,7 +255,11 @@ export function NotificationListScreen({
         });
         if (!result.updated) toast.show(t("readConflict"));
       } else {
-        await markAllRead({});
+        const result = await markMatchesRead({
+          scope: { source: filters.source, query: filters.query, severity: filters.severity },
+          expected: { epoch: page.epoch, revision: page.revision },
+        });
+        if (result.stale) toast.show(t("readConflict"));
       }
       // Filters or incoming notifications may have changed during the mutation.
       refreshTriggerRef.current();
@@ -200,7 +286,7 @@ export function NotificationListScreen({
   }
 
   function formatRelative(iso: string): string {
-    const parts = relativeTimeParts(iso);
+    const parts = relativeTimeParts(iso, now);
     if (parts.kind === "justNow") return t("justNow");
     if (parts.kind === "minutes") return t("minutesAgo", { count: parts.count });
     if (parts.kind === "hours") return t("hoursAgo", { count: parts.count });
@@ -218,7 +304,7 @@ export function NotificationListScreen({
   const grouped = useMemo(() => {
     const out: Array<{ bucket: DayBucket; items: InboxItem[] }> = [];
     for (const item of items) {
-      const bucket = dayBucketKey(item.inboxAt);
+      const bucket = dayBucketKey(item.inboxAt, now);
       const last = out.at(-1);
       if (last && last.bucket === bucket) {
         last.items.push(item);
@@ -227,7 +313,7 @@ export function NotificationListScreen({
       }
     }
     return out;
-  }, [items]);
+  }, [items, now]);
 
   const padH = layout.compact ? 16 : 24;
 
@@ -356,13 +442,71 @@ export function NotificationListScreen({
           accessibilityState={{ expanded: severityMenuOpen }}
           accessibilityLabel={t("levelFilter", { level: severityLabel(severityFilter) })}
           style={{ ...styles.action, marginLeft: "auto" }}
-          onPress={() => setSeverityMenuOpen((open) => !open)}
+          onPress={() => setMenu(severityMenuOpen ? null : "severity")}
         >
           <Text style={styles.label(severityFilter !== "all" || severityMenuOpen)}>
             {severityLabel(severityFilter)} {severityMenuOpen ? "▴" : "▾"}
           </Text>
         </Pressable>
       </View>
+      <View style={{ ...styles.toolbar, columnGap: 12, paddingVertical: 4 }}>
+        <TextInput
+          accessibilityLabel={t("searchInbox")}
+          placeholder={t("searchInbox")}
+          placeholderTextColor={theme.colors.foregroundMuted}
+          autoCapitalize="none"
+          autoCorrect={false}
+          maxLength={MAX_INBOX_QUERY}
+          value={searchText}
+          onChangeText={(text) => setSearchText(text.replace(/[\u0000-\u001f\u007f]/gu, " "))}
+          onFocus={() => setMenu(null)}
+          style={{
+            flex: 1, minWidth: 130, height: 40, paddingHorizontal: 10, borderRadius: 8,
+            color: theme.colors.foreground, backgroundColor: theme.colors.surface1, fontSize: 14,
+          }}
+        />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("sourceFilter", { source: source ?? t("allSources") })}
+          accessibilityState={{ expanded: menu === "source" }}
+          style={{ ...styles.action, maxWidth: "40%" }}
+          onPress={() => setMenu(menu === "source" ? null : "source")}
+        >
+          <Text numberOfLines={1} style={styles.label(!!source || menu === "source")}>
+            {source ?? t("allSources")} {menu === "source" ? "▴" : "▾"}
+          </Text>
+        </Pressable>
+        {hasFilters || searchPending ? (
+          <Pressable accessibilityRole="button" style={styles.action} onPress={clearFilters}>
+            <Text style={styles.textAction}>{t("clearFilter")}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {menu === "source" ? (
+        <FlatList
+          style={{ maxHeight: 180, flexGrow: 0, backgroundColor: theme.colors.surface1 }}
+          keyboardShouldPersistTaps="handled"
+          data={[null, ...sources]}
+          keyExtractor={(option) => option ?? ""}
+          renderItem={({ item }) => {
+            const selected = (item ?? undefined) === source;
+            return (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                style={{ ...styles.action, paddingHorizontal: padH,
+                  backgroundColor: selected ? theme.colors.surface2 : "transparent" }}
+                onPress={() => {
+                  setSource(item ?? undefined);
+                  setMenu(null);
+                }}
+              >
+                <Text style={styles.label(selected)}>{item ?? t("allSources")}</Text>
+              </Pressable>
+            );
+          }}
+        />
+      ) : null}
       {severityMenuOpen ? (
         <View style={styles.filterMenu}>
           {SEVERITY_OPTIONS.map((option) => (
@@ -380,7 +524,7 @@ export function NotificationListScreen({
               }}
               onPress={() => {
                 setSeverityFilter(option);
-                setSeverityMenuOpen(false);
+                setMenu(null);
               }}
             >
               <Text style={styles.label(severityFilter === option)}>{severityLabel(option)}</Text>
@@ -402,8 +546,9 @@ export function NotificationListScreen({
         </View>
       ) : null}
       <ScrollView
-        key={`${host.id}:${readFilter}:${severityFilter}`}
+        key={JSON.stringify([host.id, filters])}
         style={{ flex: 1 }}
+        maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 8 }}
         contentContainerStyle={{ paddingBottom: 32 }}
       >
         {loading && !hasLoadedOnce ? (
@@ -435,7 +580,7 @@ export function NotificationListScreen({
         ) : items.length === 0 ? (
           <View style={{ paddingHorizontal: 24, paddingVertical: 56, alignItems: "center", gap: 8 }}>
             <Text style={{ fontSize: 15, fontWeight: "500", color: theme.colors.foreground }}>
-              {severityFilter !== "all"
+              {hasFilters
                 ? t("emptyFilteredTitle")
                 : readFilter === "unread"
                   ? t("emptyUnreadTitle")
@@ -449,21 +594,13 @@ export function NotificationListScreen({
                 textAlign: "center",
               }}
             >
-              {severityFilter !== "all"
+              {hasFilters
                 ? t("emptyFilteredDesc")
                 : readFilter === "unread"
                   ? t("emptyUnreadDesc")
                   : t("emptyAllDesc")}
             </Text>
-            {severityFilter !== "all" ? (
-              <Pressable
-                accessibilityRole="button"
-                style={styles.action}
-                onPress={() => setSeverityFilter("all")}
-              >
-                <Text style={styles.textAction}>{t("clearFilter")}</Text>
-              </Pressable>
-            ) : readFilter === "unread" ? (
+            {!hasFilters && readFilter === "unread" ? (
               <Pressable
                 accessibilityRole="button"
                 style={styles.action}
@@ -476,22 +613,23 @@ export function NotificationListScreen({
         ) : (
           <>
             {grouped.map((group, index) => (
-              <View key={group.bucket}>
+              <Fragment key={group.bucket}>
                 <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
                   <Text style={styles.groupHeader}>{bucketLabel(group.bucket)}</Text>
-                  {index === 0 && unreadCount > 0 && severityFilter === "all" && hostStatus === "online" ? (
+                  {index === 0 && unreadCount > 0 && hasLoadedOnce && !searchPending && !loadError && hostStatus === "online" ? (
                     <Pressable
                       accessibilityRole="button"
                       disabled={actionsDisabled}
                       accessibilityState={{ disabled: actionsDisabled, busy: pendingAction === "all" }}
-                      style={{ ...styles.action, paddingHorizontal: padH }}
+                      style={{ ...styles.action, flexShrink: 1, paddingHorizontal: padH }}
                       onPress={() => void handleReadAction()}
                     >
-                      <Text style={{ ...styles.meta, fontWeight: "600" }}>{t("markAllRead")}</Text>
+                      <Text style={{ ...styles.meta, fontWeight: "600" }}>{batchLabel}</Text>
                     </Pressable>
                   ) : null}
                 </View>
                 {group.items.map((item) => {
+                  const preview = item.sensitive ? t("sensitivePreview") : item.bodyPreview;
                   const metaParts = [item.source];
                   if (item.attachmentCount === 1) metaParts.push(t("attachmentOne"));
                   else if (item.attachmentCount > 1) {
@@ -507,7 +645,7 @@ export function NotificationListScreen({
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={[item.unread && t("unread"), item.title, severityLabel(item.severity),
-                          ...metaParts, formatRelative(item.inboxAt), item.bodyPreview].filter(Boolean).join(", ")}
+                          ...metaParts, formatRelative(item.inboxAt), preview].filter(Boolean).join(", ")}
                         style={({ pressed }) => [styles.row, pressed && { backgroundColor: theme.colors.surface1 }]}
                         onPress={() => handleOpenItem(item)}
                       >
@@ -527,9 +665,9 @@ export function NotificationListScreen({
                           <Text numberOfLines={2} style={styles.title(item.unread)}>
                             {item.title}
                           </Text>
-                          {item.bodyPreview ? (
+                          {preview ? (
                             <Text numberOfLines={2} style={styles.preview}>
-                              {item.bodyPreview}
+                              {preview}
                             </Text>
                           ) : null}
                           <View style={{ marginTop: 7, flexDirection: "row", gap: 8, alignItems: "center" }}>
@@ -572,7 +710,7 @@ export function NotificationListScreen({
                     </View>
                   );
                 })}
-              </View>
+              </Fragment>
             ))}
             {nextCursor ? (
               <View style={{ padding: 16, alignItems: "center" }}>

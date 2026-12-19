@@ -16,6 +16,7 @@ import {
   inboxSummaryRpc,
   inboxUpdatesSubscription,
   markAllReadRpc,
+  markMatchesReadRpc,
   markUnreadRpc,
   setUnreadRpc,
   notificationOpenedV2Rpc,
@@ -96,7 +97,7 @@ test("inbox RPCs, subscription updates, detail-v2, opened-v2, and mark-unread wo
     JSON.stringify({
       schemaVersion: 2,
       keys: [{ id: "inb001", tokenHash }],
-      policy: { maxSeverity: "critical" },
+      policy: { maxSeverity: "critical", allowedSources: ["ops", "database", "backup"] },
     }),
     { mode: 0o600 },
   );
@@ -148,6 +149,7 @@ test("inbox RPCs, subscription updates, detail-v2, opened-v2, and mark-unread wo
   // Submit a critical notification and an info notification
   const critRes = await postEvent(port, token, {
     eventKey: "crit-1",
+    source: "database",
     title: "Database read-only",
     body: "Disk full on primary.",
     severity: "critical",
@@ -157,6 +159,7 @@ test("inbox RPCs, subscription updates, detail-v2, opened-v2, and mark-unread wo
 
   const infoRes = await postEvent(port, token, {
     eventKey: "info-1",
+    source: "backup",
     title: "Backup done",
     body: "All green.",
     severity: "info",
@@ -179,6 +182,16 @@ test("inbox RPCs, subscription updates, detail-v2, opened-v2, and mark-unread wo
   assert.equal(critList.items[0]?.unread, true);
   assert.equal(critList.summary.unreadCount, 2);
   assert.equal(critList.summary.hasCriticalUnread, true);
+
+  const search = await invoke(eventListRpc, {
+    source: "database", query: "  FULL on  ", includeSources: true,
+  }) as { items: Array<{ id: string }>; sources: string[] };
+  assert.deepEqual(search.sources, ["backup", "database"]);
+  assert.deepEqual(search.items.map(({ id }) => id), [critId]);
+  for (const invalid of ["", " ", "a\u0000b", "x".repeat(129), 42]) {
+    assert.equal(eventListRpc.input.safeParse({ query: invalid }).success, false);
+    assert.equal(eventListRpc.input.safeParse({ source: invalid }).success, false);
+  }
 
   // detail-v2 returns typed not_found for missing UUID
   const missing = await invoke(eventDetailV2Rpc, { eventId: "00000000-0000-4000-8000-000000000099" });
@@ -254,15 +267,31 @@ test("inbox RPCs, subscription updates, detail-v2, opened-v2, and mark-unread wo
   assert.equal(inline.summary.unreadCount, 1);
   const stale = await invoke(setUnreadRpc, { ...inlineInput, unread: false });
   assert.deepEqual(stale, { updated: false, summary: inline.summary });
+  const expected = { epoch: inline.summary.epoch, revision: inline.summary.revision };
+  const scope = { source: info.source, severity: info.severity, query: "green" };
+  assert.equal(markMatchesReadRpc.input.safeParse({ expected, scope: { limit: 30 } }).success, false);
+  for (const outdated of [{ ...expected, revision: expected.revision - 1 }, { ...expected, epoch: "old" }]) {
+    const rejected = await invoke(markMatchesReadRpc, { expected: outdated, scope });
+    assert.deepEqual(rejected, { stale: true, markedCount: 0, summary: inline.summary });
+  }
+  const missed = await invoke(markMatchesReadRpc, { expected, scope: { ...scope, severity: "error" } });
+  assert.deepEqual(missed, { stale: false, markedCount: 0, summary: inline.summary });
+  const marked = markMatchesReadRpc.output.parse(await invoke(markMatchesReadRpc, { expected, scope }));
+  assert.equal(marked.stale, false);
+  assert.equal(marked.markedCount, 1);
+  assert.equal(marked.summary.unreadCount, 0);
+  assert.equal(marked.summary.revision, expected.revision + 1);
+
+  await invoke(setUnreadRpc, { ...inlineInput, expectedInboxVersion: 3 });
   const read = setUnreadRpc.output.parse(await invoke(setUnreadRpc, {
-    eventId: infoId, unread: false, expectedInboxVersion: 2,
+    eventId: infoId, unread: false, expectedInboxVersion: 4,
   }));
   assert.equal(read.updated, true);
   assert.equal(read.summary.unreadCount, 0);
   const after = eventDetailV2Rpc.output.parse(await invoke(eventDetailV2Rpc, { eventId: infoId }));
   assert.ok(after.ok);
   assert.equal(after.event.status, "accepted");
-  assert.equal(after.event.inboxVersion, 3);
+  assert.equal(after.event.inboxVersion, 5);
 
   abortController.abort();
   await subPromise;

@@ -30,7 +30,7 @@ import {
   type EventInput,
 } from "./event-input.ts";
 import { applyCallerMapping, MappingExecutionError } from "./event-mapper.ts";
-import { EventStore, type InboxListQuery, type StoredEvent } from "./event-store.ts";
+import { EventStore, type InboxFilters, type InboxListQuery, type StoredEvent } from "./event-store.ts";
 import { InboxCoordinator, type InboxSubscriptionTarget } from "./inbox.ts";
 import { createRateLimiter } from "./rate-limiter.ts";
 import { ONE_SHOT_FAILED_RETENTION_MS, sweepRetention } from "./retention.ts";
@@ -362,6 +362,18 @@ export async function startRuntime(
     },
     serveInboxSubscription(target: InboxSubscriptionTarget) {
       return inbox.serveSubscription(target);
+    },
+    markMatchesRead(
+      scope: Omit<InboxFilters, "filter">,
+      expected: { epoch: string; revision: number },
+    ) {
+      const current = inbox.snapshot();
+      if (expected.epoch !== current.epoch || expected.revision !== current.revision) {
+        return { stale: true, markedCount: 0, summary: current };
+      }
+      const markedCount = store.markAllRead(scope);
+      const summary = markedCount > 0 ? inbox.notifyChanged() : current;
+      return { stale: false, markedCount, summary };
     },
     markAllRead() {
       const markedCount = store.markAllRead();

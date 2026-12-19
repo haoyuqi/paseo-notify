@@ -9,6 +9,7 @@ import {
   inboxSummaryRpc,
   inboxUpdatesSubscription,
   markAllReadRpc,
+  markMatchesReadRpc,
   markUnreadRpc,
   setUnreadRpc,
   notificationOpenedRpc,
@@ -78,8 +79,8 @@ export default function contribute(server: PluginServerContext) {
     });
   });
 
-  server.handle(eventListRpc, async ({ filter, severity, limit, cursor }) => {
-    const result = (await started).listInbox({ filter, severity, limit, cursor });
+  server.handle(eventListRpc, async (input) => {
+    const result = (await started).listInbox(input);
     return eventListRpc.output.parse(result);
   });
 
@@ -94,6 +95,10 @@ export default function contribute(server: PluginServerContext) {
       signal: context.signal,
       push: context.push,
     });
+  });
+
+  server.handle(markMatchesReadRpc, async ({ scope, expected }) => {
+    return (await started).markMatchesRead(scope, expected);
   });
 
   server.handle(markAllReadRpc, async () => {

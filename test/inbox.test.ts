@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { dayBucketKey, mergeInboxPages, reconcileInboxSnapshot, relativeTimeParts } from "../client/inbox-state.ts";
-import { EventStore, type NewEvent } from "../server/event-store.ts";
+import { buildInboxPredicate, EventStore, type NewEvent } from "../server/event-store.ts";
 import { InboxCoordinator, type InboxSnapshot } from "../server/inbox.ts";
 
 function makeEvent(key: string, overrides: Partial<NewEvent> = {}): NewEvent {
@@ -136,6 +136,75 @@ test("inline changes guard versions without opening events or overwriting newer 
     assert.equal(store.markAllRead(), 1);
     assert.equal(store.setUnread(row.id, true, 3), false);
     assert.deepEqual(store.getById(row.id), { ...opened, unread: false, inboxVersion: 4 });
+  });
+});
+
+test("source choices include only visible events and literal search combines with pagination", () => {
+  withStore((store) => {
+    const source = "Monitor_%!";
+    const title = "Café 100%_!";
+    const body = "x".repeat(200) + " CAFÉ 100%_!";
+    store.submit(makeEvent("hidden", { source: "hidden", title }));
+    const opened = store.submit(makeEvent("opened", { source: "archive", title }));
+    store.markOpened("ops", opened.id);
+    const matches = ["title", "body"].map((key) => {
+      const row = store.submit(makeEvent(key, { source, ...(key === "title" ? { title } : { body }) }));
+      store.markAccepted("ops", row.id);
+      return row.id;
+    });
+    for (const [key, overrides] of Object.entries({
+      wildcard: { title: "Café 100abc!" },
+      severity: { severity: "critical" },
+      other: { source: source.toLowerCase() },
+      read: {},
+    })) {
+      const row = store.submit(makeEvent(key, { source, title, ...overrides }));
+      store.markAccepted("ops", row.id);
+      if (key === "read") store.markOpened("ops", row.id);
+    }
+    const filters = { filter: "unread", source, query: "café 100%_!", severity: "info", limit: 1 } as const;
+    const first = store.listInbox({ ...filters, includeSources: true });
+    assert.deepEqual(first.sources, [source, "archive", source.toLowerCase()]);
+    assert.ok(first.nextCursor);
+    const second = store.listInbox({ ...filters, cursor: first.nextCursor });
+    assert.equal(second.nextCursor, null);
+    assert.ok(!("sources" in second));
+    assert.deepEqual([...first.items, ...second.items].map(({ id }) => id).sort(), matches.sort());
+    assert.deepEqual(store.listInbox({ ...filters, query: "' OR 1=1 --" }).items, []);
+    assert.deepEqual(store.listInbox({ ...filters, source: "hidden", filter: "all" }).items, []);
+  });
+});
+
+test("inbox search walks ordered partial indexes without a temporary sort", () => {
+  withStore((_store, dbPath) => {
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.function("inbox_lower", (value) => String(value).toLowerCase());
+      for (const source of [undefined, "monitor"]) {
+        const { conditions, params } = buildInboxPredicate({ filter: "all", source, query: "alert" });
+        const plan = db.prepare(`
+          EXPLAIN QUERY PLAN SELECT id, COALESCE(inbox_at, accepted_at, opened_at, created_at) AS inbox_at
+          FROM events WHERE ${conditions.join(" AND ")}
+          ORDER BY events.inbox_at DESC, id DESC LIMIT 31
+        `).all(...params).map((row) => row.detail).join(" ");
+        assert.match(plan, source ? /events_inbox_source_order/ : /events_inbox_order/);
+        assert.doesNotMatch(plan, /TEMP B-TREE/);
+      }
+    } finally {
+      db.close();
+    }
+  });
+});
+
+test("sensitive inbox rows retain titles and keep bodies in details only", () => {
+  withStore((store) => {
+    const event = store.submit(makeEvent("redacted", { sensitive: true }));
+    store.markAccepted("ops", event.id);
+    const [item] = store.listInbox({ filter: "all", query: "Body for redacted", limit: 1 }).items;
+    assert.equal(item.sensitive, true);
+    assert.equal(item.title, event.title);
+    assert.equal(item.bodyPreview, "");
+    assert.equal(store.getById(item.id)?.body, event.body);
   });
 });
 

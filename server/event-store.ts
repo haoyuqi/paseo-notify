@@ -50,6 +50,9 @@ const inboxIndexesSql = `
   CREATE INDEX IF NOT EXISTS events_inbox_order
     ON events (inbox_at DESC, id DESC)
     WHERE status IN ('accepted', 'opened');
+  CREATE INDEX IF NOT EXISTS events_inbox_source_order
+    ON events (source, inbox_at DESC, id DESC)
+    WHERE status IN ('accepted', 'opened');
   CREATE INDEX IF NOT EXISTS events_inbox_unread_order
     ON events (inbox_at DESC, id DESC)
     WHERE status IN ('accepted', 'opened') AND inbox_unread = 1;
@@ -133,9 +136,36 @@ export interface InboxListItem {
   attachmentCount: number;
 }
 
-export interface InboxListQuery {
+export interface InboxFilters {
   filter: 'all' | 'unread';
   severity?: EventSeverity;
+  source?: string;
+  query?: string;
+}
+
+/** Shared by list and read actions. Pagination deliberately stays outside this predicate. */
+export function buildInboxPredicate(filters: InboxFilters) {
+  const conditions = ["status IN ('accepted', 'opened')"];
+  const params: Array<string | number> = [];
+  if (filters.filter === 'unread') conditions.push('inbox_unread = 1');
+  if (filters.severity !== undefined) {
+    conditions.push('severity = ?');
+    params.push(filters.severity);
+  }
+  if (filters.source !== undefined) {
+    conditions.push('source = ?');
+    params.push(filters.source);
+  }
+  if (filters.query !== undefined) {
+    const pattern = '%' + filters.query.toLowerCase().replace(/[!%_]/g, '!$&') + '%';
+    conditions.push("(inbox_lower(title) LIKE ? ESCAPE '!' OR inbox_lower(body) LIKE ? ESCAPE '!')");
+    params.push(pattern, pattern);
+  }
+  return { conditions, params };
+}
+
+export interface InboxListQuery extends InboxFilters {
+  includeSources?: boolean;
   limit: number;
   cursor?: InboxCursor;
 }
@@ -170,6 +200,8 @@ export class EventStore {
   constructor(dbPath: string) {
     this.database = new DatabaseSync(dbPath);
     try {
+      // SQLite's built-in lower() only handles ASCII.
+      this.database.function('inbox_lower', { deterministic: true }, (value) => String(value).toLowerCase());
       this.database.exec(`
         PRAGMA journal_mode = WAL;
         PRAGMA foreign_keys = ON;
@@ -249,18 +281,9 @@ export class EventStore {
   }
 
   /** List visible Inbox events (`accepted` and `opened`) in reverse `inbox_at` order with keyset pagination. */
-  listInbox(query: InboxListQuery): { items: InboxListItem[]; nextCursor: InboxCursor | null } {
+  listInbox(query: InboxListQuery): { items: InboxListItem[]; nextCursor: InboxCursor | null; sources?: string[] } {
     const limit = Math.max(1, Math.min(100, Math.trunc(query.limit)));
-    const conditions = ["status IN ('accepted', 'opened')"];
-    const params: Array<string | number> = [];
-
-    if (query.filter === 'unread') {
-      conditions.push('inbox_unread = 1');
-    }
-    if (query.severity) {
-      conditions.push('severity = ?');
-      params.push(query.severity);
-    }
+    const { conditions, params } = buildInboxPredicate(query);
     if (query.cursor) {
       conditions.push('(inbox_at, id) < (?, ?)');
       params.push(query.cursor.inboxAt, query.cursor.id);
@@ -272,7 +295,7 @@ export class EventStore {
         id,
         source,
         title,
-        substr(body, 1, 160) AS body_preview,
+        CASE WHEN sensitive = 0 THEN substr(body, 1, 160) ELSE '' END AS body_preview,
         severity,
         occurred_at,
         created_at,
@@ -286,7 +309,7 @@ export class EventStore {
         CASE WHEN json_valid(attachments) THEN json_array_length(attachments) ELSE 0 END AS attachment_count
       FROM events
       WHERE ${conditions.join(' AND ')}
-      ORDER BY inbox_at DESC, id DESC
+      ORDER BY events.inbox_at DESC, id DESC
       LIMIT ?
     `).all(...params) as Array<Record<string, unknown>>;
 
@@ -311,7 +334,15 @@ export class EventStore {
     }));
 
     const last = items.at(-1);
+    // Keep choices independent of active filters, and old clients' strict output unchanged.
+    const sources = query.includeSources
+      ? this.database.prepare(`
+          SELECT DISTINCT source FROM events
+          WHERE status IN ('accepted', 'opened') ORDER BY source
+        `).all().map((row) => row.source as string)
+      : undefined;
     return {
+      ...(sources && { sources }),
       items,
       nextCursor: hasMore && last ? { inboxAt: last.inboxAt, id: last.id } : null,
     };
@@ -333,12 +364,13 @@ export class EventStore {
   }
 
   /** Mark all currently unread visible Inbox events as read without fabricating `opened_at`. */
-  markAllRead(): number {
+  markAllRead(scope: Omit<InboxFilters, 'filter'> = {}): number {
+    const { conditions, params } = buildInboxPredicate({ ...scope, filter: 'unread' });
     const result = this.database.prepare(`
       UPDATE events
       SET inbox_unread = 0, inbox_version = inbox_version + 1
-      WHERE status IN ('accepted', 'opened') AND inbox_unread = 1
-    `).run();
+      WHERE ${conditions.join(' AND ')}
+    `).run(...params);
     return Number(result.changes);
   }
 
