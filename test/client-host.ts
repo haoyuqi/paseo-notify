@@ -27,6 +27,7 @@ function assertUnexpected() {
 
 export function defineTranslations({ resources }: { resources: { en: Record<string, string> } }) {
   return {
+    message: (key: string) => resources.en[key],
     t: (key: string, values: Record<string, unknown> = {}) =>
       resources.en[key].replace(/{{(.*?)}}/g, (_, field) => String(values[field])),
   };
