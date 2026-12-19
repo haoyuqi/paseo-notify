@@ -368,6 +368,11 @@ export async function startRuntime(
       const summary = markedCount > 0 ? inbox.notifyChanged() : inbox.snapshot();
       return { markedCount, summary };
     },
+    setUnread(id: string, unread: boolean, expectedInboxVersion: number) {
+      const updated = store.setUnread(id, unread, expectedInboxVersion);
+      const summary = updated ? inbox.notifyChanged() : inbox.snapshot();
+      return { updated, summary };
+    },
     markUnread(id: string) {
       const updated = store.markUnread(id);
       if (!updated) return undefined;

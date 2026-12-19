@@ -17,6 +17,7 @@ import {
   inboxUpdatesSubscription,
   markAllReadRpc,
   markUnreadRpc,
+  setUnreadRpc,
   notificationOpenedV2Rpc,
 } from "../shared/rpc.ts";
 
@@ -243,6 +244,25 @@ test("inbox RPCs, subscription updates, detail-v2, opened-v2, and mark-unread wo
   const allList = (await invoke(eventListRpc, { filter: "all" })) as { items: Array<{ id: string; unread: boolean }> };
   assert.equal(allList.items.length, 2);
   assert.ok(allList.items.some((item) => item.id === infoId && item.unread === false));
+
+  const info = eventListRpc.output.parse(allList).items.find((item) => item.id === infoId);
+  assert.ok(info);
+  assert.equal(info.inboxVersion, 1);
+  const inlineInput = { eventId: infoId, unread: true, expectedInboxVersion: info.inboxVersion };
+  const inline = setUnreadRpc.output.parse(await invoke(setUnreadRpc, inlineInput));
+  assert.equal(inline.updated, true);
+  assert.equal(inline.summary.unreadCount, 1);
+  const stale = await invoke(setUnreadRpc, { ...inlineInput, unread: false });
+  assert.deepEqual(stale, { updated: false, summary: inline.summary });
+  const read = setUnreadRpc.output.parse(await invoke(setUnreadRpc, {
+    eventId: infoId, unread: false, expectedInboxVersion: 2,
+  }));
+  assert.equal(read.updated, true);
+  assert.equal(read.summary.unreadCount, 0);
+  const after = eventDetailV2Rpc.output.parse(await invoke(eventDetailV2Rpc, { eventId: infoId }));
+  assert.ok(after.ok);
+  assert.equal(after.event.status, "accepted");
+  assert.equal(after.event.inboxVersion, 3);
 
   abortController.abort();
   await subPromise;

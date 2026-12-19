@@ -82,6 +82,34 @@ test("inbox excludes failed rows, filters by read status and severity, and pagin
   });
 });
 
+test("inline changes guard versions without opening events or overwriting newer decisions", () => {
+  withStore((store) => {
+    const event = store.submit(makeEvent("linked", { clickBehavior: "conversation" }));
+    assert.equal(store.setUnread(event.id, false, 0), false);
+    store.markAccepted("ops", event.id);
+    const before = store.associateConversation("ops", event.id, "existing-agent");
+    const [row] = store.listInbox({ filter: "all", limit: 1 }).items;
+    assert.ok(row);
+    assert.equal(row.inboxVersion, 0);
+    assert.equal(store.setUnread(row.id, false, row.inboxVersion), true);
+    assert.deepEqual(store.getById(row.id), { ...before, unread: false, inboxVersion: 1 });
+    assert.equal(store.setUnread(row.id, true, 1), true);
+    assert.equal(store.setUnread(row.id, false, row.inboxVersion), false);
+    assert.deepEqual(store.getById(row.id), { ...before, inboxVersion: 2 });
+
+    // A delayed conversation open records the actual open, preserving manual unread.
+    const opened = store.markOpened("ops", row.id, row.inboxVersion);
+    assert.equal(opened?.status, "opened");
+    assert.equal(opened?.unread, true);
+    assert.equal(store.markOpened("ops", row.id)?.unread, true);
+    assert.equal(store.markOpened("ops", row.id, 2)?.unread, false);
+    assert.equal(store.setUnread(row.id, true, 2), true);
+    assert.equal(store.markAllRead(), 1);
+    assert.equal(store.setUnread(row.id, true, 3), false);
+    assert.deepEqual(store.getById(row.id), { ...opened, unread: false, inboxVersion: 4 });
+  });
+});
+
 test("markAllRead does not fabricate opened_at and markUnread preserves lifecycle and retention semantics", () => {
   withStore((store, dbPath) => {
     const accepted = store.submit(makeEvent("acc-1", { severity: "critical" }));
