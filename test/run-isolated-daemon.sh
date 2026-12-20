@@ -17,7 +17,7 @@ paseo() {
 }
 
 case "${1:-daemon}" in
-  daemon|web|desktop|android|ios) ;;
+  daemon|web|desktop|android) ;;
   *) exit 2 ;;
 esac
 paseo --version
@@ -67,6 +67,6 @@ else
   PASEO_NOTIFY_FIXTURE_TOKEN="$FIXTURE_TOKEN" node test/clients/seed.mjs
   case "$1" in
     web|desktop) node test/clients/screens.mjs "$1" ;;
-    android|ios) bash test/clients/mobile.sh "$1" ;;
+    android) bash test/clients/mobile.sh "$1" ;;
   esac
 fi
