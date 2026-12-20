@@ -392,3 +392,70 @@ test("failed Inbox subscribers detach without interrupting healthy clients", asy
   assert.equal(attempts, 1);
   assert.deepEqual(seen, [0, 1]);
 });
+
+test("legacy unknown click_behavior and severity values normalize safely in listInbox and getById", () => {
+  const dir = mkdtempSync(join(tmpdir(), "paseo-inbox-legacy-values-"));
+  const dbPath = join(dir, "events.sqlite");
+  try {
+    const raw = new DatabaseSync(dbPath);
+    raw.exec(`
+      CREATE TABLE events (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        source TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        occurred_at TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('failed', 'accepted', 'opened')),
+        created_at TEXT NOT NULL,
+        accepted_at TEXT,
+        opened_at TEXT,
+        conversation_id TEXT,
+        sensitive INTEGER NOT NULL DEFAULT 0,
+        tags TEXT NOT NULL DEFAULT '[]',
+        click_behavior TEXT NOT NULL DEFAULT 'details',
+        attachments TEXT NOT NULL DEFAULT '[]',
+        conversation_options TEXT NOT NULL DEFAULT '{}',
+        resolved_conversation_target TEXT,
+        conversation_prompt TEXT,
+        explicit_event_key INTEGER NOT NULL DEFAULT 1,
+        UNIQUE (owner_id, idempotency_key)
+      );
+      INSERT INTO events (id, owner_id, idempotency_key, source, title, body, severity, occurred_at, status, created_at, accepted_at, opened_at, click_behavior)
+      VALUES (
+        '00000000-0000-4000-8000-000000000099',
+        'ops',
+        'legacy-timeline',
+        'monitor',
+        'Legacy timeline row',
+        'Stored with historical click_behavior.',
+        'legacy',
+        '2026-12-14T10:51:39.672Z',
+        'opened',
+        '2026-12-14T10:51:39.672Z',
+        '2026-12-14T10:51:39.672Z',
+        '2026-12-14T10:52:00.000Z',
+        'timeline'
+      );
+    `);
+    raw.close();
+
+    const store = new EventStore(dbPath);
+    try {
+      const page = store.listInbox({ filter: "all", limit: 10 });
+      assert.equal(page.items.length, 1);
+      assert.equal(page.items[0]?.clickBehavior, "details");
+      assert.equal(page.items[0]?.severity, "info");
+
+      const detail = store.getById("00000000-0000-4000-8000-000000000099");
+      assert.equal(detail?.clickBehavior, "details");
+      assert.equal(detail?.severity, "info");
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

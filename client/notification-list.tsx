@@ -563,7 +563,11 @@ function HostInbox({
               {hostStatus === "connecting" ? t("connectingTitle") : t("offlineListTitle")}
             </Text>
             <Text style={{ fontSize: 14, lineHeight: 20, color: theme.colors.foregroundMuted }}>
-              {hostStatus === "connecting" ? t("connectingListDesc") : t("offlineListDesc")}
+              {hostStatus === "connecting"
+                ? t("connectingListDesc")
+                : hostStatus !== "online"
+                  ? t("offlineListDesc")
+                  : t("loadFailedDesc")}
             </Text>
             {hostStatus !== "connecting" ? (
               <Pressable

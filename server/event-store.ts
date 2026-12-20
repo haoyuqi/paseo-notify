@@ -178,6 +178,16 @@ export interface InboxCounts {
   hasCriticalUnread: boolean;
 }
 
+function normalizeClickBehavior(raw: unknown): ClickBehavior {
+  return raw === 'conversation' ? 'conversation' : 'details';
+}
+
+function normalizeSeverity(raw: unknown): EventSeverity {
+  return raw === 'critical' || raw === 'error' || raw === 'warning' || raw === 'info'
+    ? raw
+    : 'info';
+}
+
 function parseStoredTags(raw: unknown): string[] {
   if (typeof raw !== 'string') return [];
   try {
@@ -324,7 +334,7 @@ export class EventStore {
       source: row.source as string,
       title: row.title as string,
       bodyPreview: (row.body_preview as string) ?? '',
-      severity: row.severity as EventSeverity,
+      severity: normalizeSeverity(row.severity),
       occurredAt: row.occurred_at as string,
       createdAt: row.created_at as string,
       inboxAt: row.inbox_at as string,
@@ -333,7 +343,7 @@ export class EventStore {
       inboxVersion: Number(row.inbox_version),
       sensitive: row.sensitive === 1,
       conversationId: (row.conversation_id as string | null) ?? null,
-      clickBehavior: row.click_behavior as ClickBehavior,
+      clickBehavior: normalizeClickBehavior(row.click_behavior),
       attachmentCount: Number(row.attachment_count ?? 0),
     }));
 
@@ -582,7 +592,7 @@ export class EventStore {
       source: row.source as string,
       title: row.title as string,
       body: row.body as string,
-      severity: row.severity as string,
+      severity: normalizeSeverity(row.severity),
       occurredAt: row.occurred_at as string,
       status: row.status as EventStatus,
       createdAt: row.created_at as string,
@@ -592,7 +602,7 @@ export class EventStore {
       sensitive: row.sensitive === 1,
       silent: row.silent === 1,
       tags: parseStoredTags(row.tags),
-      clickBehavior: row.click_behavior as ClickBehavior,
+      clickBehavior: normalizeClickBehavior(row.click_behavior),
       attachments: JSON.parse(row.attachments as string) as AttachmentMetadata[],
       conversationOptions: JSON.parse(row.conversation_options as string) as ConversationOverrides,
       resolvedConversationTarget: row.resolved_conversation_target
