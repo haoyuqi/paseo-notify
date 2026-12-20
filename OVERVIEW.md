@@ -6,7 +6,7 @@ Turn Paseo into a private push channel and AI triage entry point for your server
 ## Key capabilities
 
 - **Synced in-app Inbox (zero lost pushes)**: Access **Paseo Notify** from the sidebar (with a live unread badge that turns red for unread `critical` alerts) or the desktop Command Center. Filter by read status (`Unread` / `All`), source, severity (`critical`, `error`, `warning`, `info`), and title/body search, with inline and batch read actions. If tapping an OS push fails while offline or reconnecting, the alert stays unread in the Inbox and reloads automatically once back online.
-- **Three delivery modes**: Standard push (title + 120-character summary), sensitive mode (`sensitive: true`, generic OS push preview and redacted Inbox body preview until opened), and silent mode (`silent: true`, Inbox-only delivery without waking your phone).
+- **Three delivery modes**: Standard push (title + 120-character summary), sensitive mode (`sensitive: true`, generic OS push preview and hidden Inbox body previews; open the detail screen to read the full body), and silent mode (`silent: true`, Inbox-only delivery without waking your phone).
 - **Minimal JSON or zero-code webhook mapping**: Send `{ "title": "...", "body": "..." }` with server-side defaults, or declaratively map third-party webhook payloads (such as Alertmanager, Grafana, or Uptime Kuma) per caller without glue code.
 - **Host-side attachments**: Attach up to 2 PNG, JPEG, or PDF files (4 MiB each) stored on your host and previewed inside Paseo over authenticated plugin RPC.
 

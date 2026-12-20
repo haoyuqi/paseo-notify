@@ -29,7 +29,7 @@ $PASEO_HOME/paseo-notify/        # mode 0700, daemon user only
 | --- | --- | --- | --- |
 | `schemaVersion` | `2` | Yes | Required integer `2`. Rejects `schemaVersion: 1`, `socketPath`, and inline `callers`. |
 | `listen` | `object` | No | `{ host?, port? }`. Defaults to `{ "host": "127.0.0.1", "port": 6766 }`. `port`: integer `1`–`65535`. `host` must be a private IPv4 (`127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`) or private IPv6 (`::1`, `fc00::/7`) literal. Wildcards (`0.0.0.0`, `::`), hostnames, link-local, multicast, IPv4-mapped IPv6, zone IDs, and public IPs are rejected. |
-| `retentionDays` | `number` | No | Integer `1`–`365` (default: `30`). Daemon-accepted events older than this window (by `acceptedAt`) and unreferenced attachments are purged on startup and hourly. Explicit-key `failed` records are kept for idempotent replay; one-shot (`eventKey` omitted) records that are definitively rate-limited are removed immediately, while unknown-outcome transport failures are retained with a 5-minute age threshold (swept on startup and hourly, excluding in-flight deliveries) and resubmitting without an `eventKey` may create a duplicate notification. |
+| `retentionDays` | `number` | No | Integer `1`–`365` (default: `30`). Daemon-accepted events older than this window (by `acceptedAt`), opened one-shot events without `acceptedAt` older than this window (by `openedAt`), and unreferenced attachments are purged on startup and hourly. Explicit-key `failed` records are kept for idempotent replay; one-shot (`eventKey` omitted) records that are definitively rate-limited are removed immediately, while unknown-outcome transport failures are retained with a 5-minute age threshold (swept on startup and hourly, excluding in-flight deliveries) and resubmitting without an `eventKey` may create a duplicate notification. |
 | `conversation` | `object` | No | Default Agent target when `clickBehavior` is `"conversation"`: `{ cwd, provider, modeId?, thinkingOptionId? }`. |
 | `conversationOverrides` | `object` | No | Optional allowlist for per-notification `conversation` overrides: `projects` (alias → absolute directory) and `models` (`<provider>/<model>` → `{ modeIds?, thinkingOptionIds? }`). |
 
@@ -116,7 +116,7 @@ Unknown keys and duplicate JSON keys are rejected.
 | `sensitive` | `boolean` | No | Defaults to `defaults.sensitive ?? false`; monotonically upgraded when `policy.requireSensitive: true`. |
 | `clickBehavior` | `string` | No | `"details"` or `"conversation"`. Defaults to `defaults.clickBehavior ?? "details"`. |
 | `conversation` | `object` | No | Only valid when effective `clickBehavior` is `"conversation"`. Optional keys: `project`, `provider`, `modeId`, `thinkingOptionId` (merged with `defaults.conversation`; changing `provider` drops default provider's `modeId`/`thinkingOptionId`). |
-| `attachments` | `array` | No | Requires `policy.allowAttachments: true`. Max 2 objects: `{ name, mime, base64 }` (`image/png`, `image/jpeg`, `application/pdf`, ≤ 4 MiB decoded). |
+| `attachments` | `array` | No | Requires `policy.allowAttachments: true`. Max 2 objects: `{ name, mime, base64 }` (`name`: 1–128 chars without `/`, `\`, or control chars; `mime`: `image/png`, `image/jpeg`, `application/pdf`; ≤ 4 MiB decoded). |
 
 #### Response (`201 Created`)
 
@@ -146,7 +146,7 @@ B64="$(base64 -w 0 report.png)" # On macOS: base64 -i report.png | tr -d '\n'
 
 ### Plugin notification quota
 
-Delivery quota (`rateLimit: { scope: "plugin", remaining }`) is separate from HTTP ingress limits. The plugin holds 10 tokens (refill 1 / 6s) and each caller holds 3 tokens (refill 1 / 12s). Returned on successful `POST`/`GET` and delivery `429`/`503` responses (omitted on pre-auth `ingress_rate_limited`).
+Delivery quota (`rateLimit: { scope: "plugin", remaining }`) is separate from HTTP ingress limits. The plugin holds 10 tokens (refill 1 / 6s) and each caller holds 3 tokens (refill 1 / 12s). Returned on successful `POST`/`GET` and on `429`/`503` responses except `ingress_rate_limited`.
 
 ### `GET /v1/notifications/<uuid>`
 

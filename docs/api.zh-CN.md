@@ -29,7 +29,7 @@ $PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
 | --- | --- | --- | --- |
 | `schemaVersion` | `2` | 是 | 必须为整数 `2`。拒绝 `schemaVersion: 1`、`socketPath` 与内联 `callers`。 |
 | `listen` | `object` | 否 | `{ host?, port? }`，默认 `{ "host": "127.0.0.1", "port": 6766 }`。`port` 为 `1`–`65535`；`host` 必须为私网 IPv4（`127.0.0.0/8`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`100.64.0.0/10`）或私网 IPv6（`::1`、`fc00::/7`）字面量，禁止 `0.0.0.0`、`::`、主机名、链路本地、组播、IPv4 映射 IPv6、zone ID 与公网 IP。 |
-| `retentionDays` | `number` | 否 | 整数 `1`–`365`（默认 `30`）。在启动和每小时扫描时按 `acceptedAt` 清理过期已接受事件与孤立附件。带显式 `eventKey` 的 `failed` 记录保留以供幂等重试；省略 `eventKey` 的一次性事件在明确限流拒绝时立即删除，传输异常（结果未知）的记录按 5 分钟年龄阈值保留并在启动/每小时扫描时清理（跳过正在投递的事件），省略 `eventKey` 重新提交可能产生重复通知。 |
+| `retentionDays` | `number` | 否 | 整数 `1`–`365`（默认 `30`）。在启动和每小时扫描时按 `acceptedAt` 清理过期已接受事件、按 `openedAt` 清理无 `acceptedAt` 的已打开一次性事件，并清理孤立附件。带显式 `eventKey` 的 `failed` 记录保留以供幂等重试；省略 `eventKey` 的一次性事件在明确限流拒绝时立即删除，传输异常（结果未知）的记录按 5 分钟年龄阈值保留并在启动/每小时扫描时清理（跳过正在投递的事件），省略 `eventKey` 重新提交可能产生重复通知。 |
 | `conversation` | `object` | 否 | `clickBehavior: "conversation"` 的默认 Agent 目标：`{ cwd, provider, modeId?, thinkingOptionId? }`。 |
 | `conversationOverrides` | `object` | 否 | 可选覆盖白名单：`projects`（别名 → 绝对目录）与 `models`（`<provider>/<model>` → `{ modeIds?, thinkingOptionIds? }`）。 |
 
@@ -44,7 +44,7 @@ $PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
 | `schemaVersion` | `2` | *（必填）* | 必须为整数 `2`。 |
 | `enabled` | `boolean` | `true` | 为 `false` 时拒绝认证请求，并禁止为该调用方的历史事件首次创建 Agent（已有会话仍可复用）。 |
 | `keys` | `KeyConfig[]` | *（必填）* | `0`–`5` 个密钥，用于无停机轮换：`{ id, tokenHash, legacy?, expiresAt?, revokedAt? }`。`id`（`^[A-Za-z0-9_-]{4,32}$`）与 `tokenHash`（`^sha256:[0-9a-f]{64}$`）在所有调用方文件中必须全局唯一。 |
-| `policy.allowedSources` | `string[]` | `[callerId]` | 允许的 `source` 列表。未配置 `mapping.source` 时，必须包含 `defaults.source ?? callerId`。 |
+| `policy.allowedSources` | `string[]` | `[callerId]` | 非空、去重的允许 `source` 列表。未配置 `mapping.source` 时，必须包含 `defaults.source ?? callerId`。 |
 | `policy.allowAttachments` | `boolean` | `false` | 仅设为 `true` 时允许标准模式提交附件。 |
 | `policy.maxSeverity` | `string` | `"critical"` | 允许的最高严重级别（`info < warning < error < critical`）。 |
 | `policy.allowSilentCritical` | `boolean` | `false` | 允许静默投递 `critical` 通知，否则返回 403。 |
@@ -55,7 +55,7 @@ $PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
 | `defaults.silent` | `boolean` | `false` | 标准和映射事件的静默投递默认值。标准请求可显式覆盖。 |
 | `defaults.sensitive` | `boolean` | `false` | 默认敏感标记（非强制策略；强制隐私请使用 `policy.requireSensitive: true`）。 |
 | `defaults.clickBehavior` | `string` | `"details"` | 默认 `"details"` 或 `"conversation"`（设为 `"conversation"` 需开启 `policy.conversation.enabled`）。 |
-| `defaults.conversation` | `object` | *（无）* | 默认会话目标 `{ project?, provider?, modeId?, thinkingOptionId? }`，在 `clickBehavior === "conversation"` 时合并（启动时校验策略）。 |
+| `defaults.conversation` | `object` | *（无）* | 默认会话目标 `{ project?, provider?, modeId?, thinkingOptionId? }`，在 `clickBehavior === "conversation"` 时合并（需开启 `policy.conversation.enabled` 且启动时校验策略）。 |
 | `defaults.prompt` | `string` | *（无）* | 服务端可信排查指引（1–4,096 字符，需开启 `policy.conversation.enabled`）。上报时做快照；若在首次创建 Agent 前被修改或移除，创建会 fail-closed 拒绝。永不接受请求体传入。 |
 | `mapping` | `object` | *（无）* | 可选声明式 Webhook 字段映射规则（见下文）。 |
 
@@ -116,7 +116,7 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 | `sensitive` | `boolean` | 否 | 默认 `defaults.sensitive ?? false`；启用 `policy.requireSensitive: true` 时强制升级为 `true`。 |
 | `clickBehavior` | `string` | 否 | `details` 或 `conversation`，默认 `defaults.clickBehavior ?? "details"`。 |
 | `conversation` | `object` | 否 | 仅当生效 `clickBehavior` 为 `conversation` 时可用。可选键：`project`、`provider`、`modeId`、`thinkingOptionId`（与 `defaults.conversation` 合并；切换 `provider` 时丢弃默认 provider 的 `modeId`/`thinkingOptionId`）。 |
-| `attachments` | `array` | 否 | 需 `policy.allowAttachments: true`，最多 2 个 `{ name, mime, base64 }`（PNG/JPEG/PDF，解码后 ≤ 4 MiB）。 |
+| `attachments` | `array` | 否 | 需 `policy.allowAttachments: true`，最多 2 个 `{ name, mime, base64 }`（`name` 为 1–128 字符，不能含 `/`、`\` 或控制字符；`mime` 支持 PNG/JPEG/PDF，解码后 ≤ 4 MiB）。 |
 
 #### 响应（`201 Created`）
 
@@ -146,7 +146,7 @@ B64="$(base64 -w 0 report.png)" # macOS：base64 -i report.png | tr -d '\n'
 
 ### 插件投递配额
 
-投递配额（`rateLimit: { scope: "plugin", remaining }`）独立于 HTTP 入口限流。插件全局桶容量 10（每 6 秒补 1），单调用方桶容量 3（每 12 秒补 1）。成功响应和投递 `429`/`503` 会返回剩余配额，预认证 `ingress_rate_limited` 不返回配额。
+投递配额（`rateLimit: { scope: "plugin", remaining }`）独立于 HTTP 入口限流。插件全局桶容量 10（每 6 秒补 1），单调用方桶容量 3（每 12 秒补 1）。成功响应以及除 `ingress_rate_limited` 外的 `429`/`503` 响应均会返回剩余配额。
 
 ### `GET /v1/notifications/<uuid>`
 
