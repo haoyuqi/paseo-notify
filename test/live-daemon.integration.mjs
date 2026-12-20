@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { request } from "node:http";
 import { resolve, join } from "node:path";
 import { test } from "node:test";
@@ -58,10 +58,12 @@ test("the isolated Paseo daemon serves attachments and restores delivery and Inb
   assert.equal(typeof eventId, "string");
   assert.equal((await call("POST", path, sample)).body.id, eventId);
 
+  const readOptionalFile = (filePath) => (existsSync(filePath) ? readFileSync(filePath, "utf8").trim() : undefined);
+  const clientId = readOptionalFile(join(home, "cli-client-id")) ?? `paseo-notify-test-${randomUUID()}`;
   const connectClient = () => createHostClient(process.env.PASEO_NOTIFY_TEST_ENDPOINT ?? "127.0.0.1:16767", {
-    clientId: readFileSync(join(home, "cli-client-id"), "utf8").trim(),
+    clientId,
     clientType: "cli",
-    localCredential: () => readFileSync(join(home, "local-credential"), "utf8").trim(),
+    localCredential: () => readOptionalFile(join(home, "local-credential")),
     connectTimeoutMs: 5_000,
   });
   const client = connectClient();
