@@ -2,6 +2,7 @@
   "id": "paseo-notify",
   "name": "Paseo Notify",
   "description": "Self-hosted notification hub & Inbox for Paseo: private HTTP alerts, zero lost pushes, and confirmation-gated Agent triage.",
+  "icon": "assets/icon.png",
   "media": [
     "assets/promo-inbox-hero.jpg",
     "assets/promo-mobile-recovery.jpg",
