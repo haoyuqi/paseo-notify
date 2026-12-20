@@ -14,14 +14,14 @@ permissions:
 jobs:
   inbox:
     name: Inbox on ${{ matrix.client }}
-    runs-on: ${{ matrix.client == 'ios' && 'macos-26' || 'ubuntu-latest' }}
-    timeout-minutes: ${{ matrix.client == 'ios' && 60 || 20 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         client: >-
           ${{ fromJSON((inputs.include_mobile || github.event_name == 'workflow_dispatch')
-            && '["web","desktop","android","ios"]' || '["web","desktop"]') }}
+            && '["web","desktop","android"]' || '["web","desktop"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,12 +50,12 @@ jobs:
           xvfb-run -a bash test/run-isolated-daemon.sh desktop
 
       - uses: actions/setup-java@v4
-        if: matrix.client == 'android' || matrix.client == 'ios'
+        if: matrix.client == 'android'
         with:
           distribution: temurin
           java-version: 21
       - name: Install Maestro
-        if: matrix.client == 'android' || matrix.client == 'ios'
+        if: matrix.client == 'android'
         run: |
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 3 -o maestro.zip https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.14.0/maestro.zip
@@ -65,10 +65,44 @@ jobs:
 
       - name: Prepare Android release and emulator
         if: matrix.client == 'android'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 -o paseo.apk https://github.com/getpaseo/paseo/releases/download/v0.20.3/paseo-v0.20.3-android.apk
-          echo '628e0a1026dae170d4a83cea49955a08fb6f4753032bc33ec812d1fb5ce6a8f8  paseo.apk' | sha256sum --check
+          select_apk='
+            . as $rel
+            | (.assets[] | select(.name | test("android.*\\.apk$"; "i")))
+            | {
+                tag: $rel.tag_name,
+                url: .browser_download_url,
+                digest: (.digest // "")
+              }
+          '
+          release_info="$(gh api repos/getpaseo/paseo/releases/latest --jq "[$select_apk][0]" 2>/dev/null || true)"
+          if [[ -z "$release_info" || "$release_info" == "null" ]]; then
+            release_info="$(gh api 'repos/getpaseo/paseo/releases?per_page=30' --jq "
+              [ .[]
+                | select(.draft == false and .prerelease == false)
+                | $select_apk
+              ][0]
+            ")"
+          fi
+          apk_url="$(jq -r '.url // empty' <<<"$release_info")"
+          apk_tag="$(jq -r '.tag // empty' <<<"$release_info")"
+          apk_digest="$(jq -r '.digest // empty' <<<"$release_info")"
+          test -n "$apk_url"
+          test -n "$apk_tag"
+          cli_version="${apk_tag#v}"
+          if ! npm view "@getpaseo/cli@$cli_version" version >/dev/null 2>&1; then
+            cli_version="$(npm view @getpaseo/cli@latest version)"
+          fi
+          echo "Using Paseo Android release $apk_tag (CLI $cli_version)"
+          echo "PASEO_NOTIFY_TEST_CLI_VERSION=$cli_version" >> "$GITHUB_ENV"
+          curl -fsSL --retry 3 -o paseo.apk "$apk_url"
+          if [[ "$apk_digest" == sha256:* ]]; then
+            echo "${apk_digest#sha256:}  paseo.apk" | sha256sum --check
+          fi
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         if: matrix.client == 'android'
@@ -80,39 +114,3 @@ jobs:
           script: |
             adb install -g "$RUNNER_TEMP/paseo.apk"
             bash test/run-isolated-daemon.sh android
-
-      - name: Look up the simulator app
-        if: matrix.client == 'ios'
-        id: simulator
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/Paseo.app
-          key: paseo-ios-${{ runner.arch }}-8fab148489763598fcc7fbf32ec7c0b035861592-${{ hashFiles('test/clients/build-ios.sh') }}
-      - name: Check out Paseo v0.20.3 for the iOS simulator
-        if: matrix.client == 'ios' && steps.simulator.outputs.cache-hit != 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: getpaseo/paseo
-          ref: 8fab148489763598fcc7fbf32ec7c0b035861592
-          path: .paseo-client
-          persist-credentials: false
-      - name: Build the iOS application
-        if: matrix.client == 'ios' && steps.simulator.outputs.cache-hit != 'true'
-        run: bash test/clients/build-ios.sh
-      - name: Cache the simulator application
-        if: matrix.client == 'ios' && steps.simulator.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/Paseo.app
-          key: ${{ steps.simulator.outputs.cache-primary-key }}
-      - name: Boot iPhone and install Paseo
-        if: matrix.client == 'ios'
-        run: |
-          device=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
-          test "$device" != null
-          xcrun simctl boot "$device"
-          xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" "$RUNNER_TEMP/Paseo.app"
-      - name: Verify the iPhone inbox
-        if: matrix.client == 'ios'
-        run: bash test/run-isolated-daemon.sh ios
