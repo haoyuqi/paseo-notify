@@ -1,14 +1,14 @@
 {
   "id": "paseo-notify",
   "name": "Paseo Notify",
-  "description": "Send custom notifications to paired Paseo devices through a private HTTP API, with an optional prompt to start an Agent conversation.",
+  "description": "Private HTTP notification hub and in-app Inbox for paired Paseo devices, with silent delivery, search/filters, and confirmation-gated Agent conversations.",
   "media": [
     "assets/notification-details.png",
     "assets/conversation-confirmation.png"
   ],
   "translations": {
     "zh-CN": {
-      "description": "通过私网 HTTP API 向已配对的 Paseo 设备发送自定义通知，可为每条通知添加 Agent 对话入口。"
+      "description": "面向已配对 Paseo 设备的私网 HTTP 通知中心与应用内收件箱，支持静默投递、搜索筛选与确认式 Agent 对话。"
     }
   },
   "requirements": {
