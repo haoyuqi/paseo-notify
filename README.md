@@ -45,15 +45,25 @@ Your scripts and services submit JSON to a private HTTP endpoint (`127.0.0.1:676
 
 ## Screenshots
 
+<p align="center">
+  <img src="assets/promo-inbox-hero.jpg" alt="Paseo Notify self-hosted notification inbox on desktop and mobile" width="100%" />
+</p>
+
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="assets/notification-details.png" alt="Notification details screen" width="100%" />
-      <br /><sub>Notification details</sub>
+      <img src="assets/promo-architecture.jpg" alt="Private HTTP ingestion, host-only SQLite storage, and paired client delivery architecture" width="100%" />
     </td>
     <td align="center" width="50%">
-      <img src="assets/conversation-confirmation.png" alt="Confirmation prompt before starting an Agent conversation" width="100%" />
-      <br /><sub>Confirmation-gated Agent launch</sub>
+      <img src="assets/promo-mobile-recovery.jpg" alt="Mobile sidebar badge, in-app Inbox, and confirmation-gated notification detail" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/promo-agent-triage.jpg" alt="Confirmation-gated Agent conversation launch and investigation" width="100%" />
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/promo-inbox-features.jpg" alt="Inbox search, severity/source filters, sensitive preview redaction, and silent delivery" width="100%" />
     </td>
   </tr>
 </table>

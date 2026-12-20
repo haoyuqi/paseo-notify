@@ -1,13 +1,25 @@
-Turn Paseo into a notification hub for your server: route alerts from local services, Docker containers, cron jobs, backup scripts, and third-party monitors straight to your paired Paseo devices, with full event details, source, and timestamp on tap.
+Turn Paseo into a private push channel and AI triage entry point for your servers — **no third-party push service, no public ports, and no automatic Agent triggers**.
 
-Notifications can also launch a new Agent conversation directly with the event context and optional operator-configured investigation guidance. After a quick confirmation, Paseo Notify shares the event data with the selected model provider and starts the session. Tapping the notification again from any paired device returns to the same conversation.
+- **Push from any server task or service over one private HTTP endpoint**: Route alerts from cron jobs, backup scripts, Docker containers, CI pipelines, and internal webhooks straight to your paired phone and desktop with a single JSON request.
+- **Launch an Agent conversation directly with the alert context**: When something breaks, no copy-pasting logs — tap the notification, confirm once, and start a Paseo Agent preloaded with the structured event context and server-side investigation guidance. Reopening the notification from phone or desktop returns to the same conversation.
 
-## Connect a script or monitor
+## Key capabilities
 
-On the machine running Paseo, create a private `paseo-notify/config.json` and per-caller `paseo-notify/callers/<callerId>.json` files in the daemon home with hashed keys, least-privilege policies, defaults, and optional declarative field mappings. Services submit minimal JSON or third-party webhook payloads over a private HTTP endpoint (`127.0.0.1:6766` by default, or a configured private/LAN/Tailscale IP), check acceptance and open status, and safely retry failed sends with the same event key.
+- **Synced in-app Inbox (zero lost pushes)**: Access **Paseo Notify** from the sidebar (with a live unread badge that turns red for unread `critical` alerts) or the desktop Command Center. Filter by read status (`Unread` / `All`), source, severity (`critical`, `error`, `warning`, `info`), and title/body search, with inline and batch read actions. If tapping an OS push fails while offline or reconnecting, the alert stays unread in the Inbox and reloads automatically once back online.
+- **Three delivery modes**: Standard push (title + 120-character summary), sensitive mode (`sensitive: true`, generic OS push preview and hidden Inbox body previews; open the detail screen to read the full body), and silent mode (`silent: true`, Inbox-only delivery without waking your phone).
+- **Minimal JSON or zero-code webhook mapping**: Send `{ "title": "...", "body": "..." }` with server-side defaults, or declaratively map third-party webhook payloads (such as Alertmanager, Grafana, or Uptime Kuma) per caller without glue code.
+- **Host-side attachments**: Attach up to 2 PNG, JPEG, or PDF files (4 MiB each) stored on your host and previewed inside Paseo over authenticated plugin RPC.
 
-Notifications open the event details by default. To enable conversation launch, configure a working directory and model on the host, authorize conversation mode for that caller, and enable `clickBehavior: "conversation"`.
+## Setup
 
-## What appears on your devices
+1. Create an owner-only `paseo-notify/` directory in your Paseo daemon home with `config.json` (`schemaVersion: 2`) and one file per submitter under `callers/<callerId>.json`.
+2. Store only SHA-256 hashes of caller tokens (`pn_<keyId>.<secret>`), along with per-caller policies (`allowedSources`, `maxSeverity`, `allowAttachments`, `requireSensitive`, `allowSilentCritical`, `conversation`), defaults, and optional server-side `defaults.prompt`.
+3. Submit JSON to the private HTTP endpoint (`127.0.0.1:6766` by default, or a configured private/LAN/Tailscale IP; public and wildcard binds are refused).
 
-A push notification shows the title and up to 120 characters of the message. Set `sensitive` to `true` (or enforce `policy.requireSensitive: true`) for a generic preview while keeping full details available inside paired clients. The host stores messages and attachments for 30 days after acceptance by default.
+See the repository README and `examples/` for starter configs, token generation commands, and v0.1.x migration details.
+
+## Data handling and limitations
+
+- **Data stays on your host**: Full event bodies, tags, attachments, and SQLite state remain on the daemon host (retained for 30 days by default via `retentionDays`). Standard OS pushes send only the title and a 120-character summary (`sensitive: true` replaces both with a generic preview). Event content is sent to a model provider only after you explicitly confirm starting an Agent conversation.
+- **Private transport**: The HTTP listener serves plaintext HTTP/1.1 on private interfaces only. Use loopback with SSH forwarding or a local TLS proxy, or bind a private IP on an independently encrypted network such as Tailscale.
+- **Personal daemon scope**: Built for personal Paseo daemons (`>= 0.20.3`). Caller tokens isolate HTTP submitters; any client paired with the same daemon can view Inbox notifications.
