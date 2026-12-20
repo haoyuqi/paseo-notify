@@ -53,21 +53,17 @@ Your scripts and services submit JSON to a private HTTP endpoint (`127.0.0.1:676
   <tr>
     <td align="center" width="50%">
       <img src="assets/promo-architecture.jpg" alt="Private HTTP ingestion, host-only SQLite storage, and paired client delivery architecture" width="100%" />
-      <br /><sub>Private architecture &amp; delivery modes</sub>
     </td>
     <td align="center" width="50%">
       <img src="assets/promo-mobile-recovery.jpg" alt="Mobile sidebar badge, in-app Inbox, and confirmation-gated notification detail" width="100%" />
-      <br /><sub>Mobile-first tap-failure recovery</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
       <img src="assets/promo-agent-triage.jpg" alt="Confirmation-gated Agent conversation launch and investigation" width="100%" />
-      <br /><sub>Confirmation-gated Agent triage</sub>
     </td>
     <td align="center" width="50%">
       <img src="assets/promo-inbox-features.jpg" alt="Inbox search, severity/source filters, sensitive preview redaction, and silent delivery" width="100%" />
-      <br /><sub>Search, filters, redaction &amp; silent delivery</sub>
     </td>
   </tr>
 </table>
