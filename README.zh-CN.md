@@ -45,15 +45,29 @@
 
 ## 截图
 
+<p align="center">
+  <img src="assets/promo-inbox-hero.jpg" alt="Paseo Notify 桌面端与移动端自托管通知收件箱" width="100%" />
+</p>
+
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="assets/notification-details.png" alt="通知详情页" width="100%" />
-      <br /><sub>通知详情页</sub>
+      <img src="assets/promo-architecture.jpg" alt="私网 HTTP 接入、本机 SQLite 存储与三种投递模式架构图" width="100%" />
+      <br /><sub>私网架构与三种投递模式</sub>
     </td>
     <td align="center" width="50%">
-      <img src="assets/conversation-confirmation.png" alt="启动 Agent 会话前的确认提示" width="100%" />
-      <br /><sub>确认后启动 Agent 会话</sub>
+      <img src="assets/promo-mobile-recovery.jpg" alt="移动端侧边栏未读角标、应用内收件箱与详情确认页" width="100%" />
+      <br /><sub>移动端未读角标与点击失败兜底</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/promo-agent-triage.jpg" alt="确认后启动 Agent 会话并带上下文排查" width="100%" />
+      <br /><sub>确认式 Agent 排查闭环</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/promo-inbox-features.jpg" alt="来源与级别筛选、关键词搜索、敏感预览脱敏与静默入箱" width="100%" />
+      <br /><sub>多维筛选、敏感脱敏与静默入箱</sub>
     </td>
   </tr>
 </table>

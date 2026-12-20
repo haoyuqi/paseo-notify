@@ -3,8 +3,11 @@
   "name": "Paseo Notify",
   "description": "Private HTTP notification hub and in-app Inbox for paired Paseo devices, with silent delivery, search/filters, and confirmation-gated Agent conversations.",
   "media": [
-    "assets/notification-details.png",
-    "assets/conversation-confirmation.png"
+    "assets/promo-inbox-hero.jpg",
+    "assets/promo-architecture.jpg",
+    "assets/promo-mobile-recovery.jpg",
+    "assets/promo-agent-triage.jpg",
+    "assets/promo-inbox-features.jpg"
   ],
   "translations": {
     "zh-CN": {
