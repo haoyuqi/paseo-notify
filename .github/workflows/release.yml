@@ -62,7 +62,7 @@ jobs:
     if: github.event_name == 'push'
     uses: ./.github/workflows/ci.yml
     with:
-      include_mobile: true
+      include_mobile: false
 
   notes:
     name: Generate release notes
