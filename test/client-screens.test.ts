@@ -6,7 +6,7 @@ import { act, createElement, type ReactElement } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 import ts from "typescript";
 import type { PluginScreenProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
-import { handlers, publish } from "./client-host.ts";
+import { handlers, publish, setLocale } from "./client-host.ts";
 
 // Resolve only the host imports and the extensionless paths used by the
 // client bundle. The server and RPC contracts keep their real implementations.
@@ -126,8 +126,35 @@ test("details require explicit confirmation before sharing with an agent", async
   await press("Start conversation");
   assert.equal(start.mock.callCount(), 0);
   await press("Confirm and start");
-  assert.deepEqual(start.mock.calls[0].arguments, [{ eventId: event.id, confirmed: true }]);
+  assert.deepEqual(start.mock.calls[0].arguments, [{ eventId: event.id, confirmed: true, locale: "en" }]);
   assert.deepEqual(openAgent.mock.calls[0].arguments, [{ agentId: "linked" }]);
+});
+
+test("details forward canonicalized client locale and omit invalid host locales", async (t) => {
+  const start = t.mock.fn(async (_input: unknown) => ({ conversationId: "linked" }));
+  handlers.set("event.detail-v2", async () => ({ ok: true, event: {
+    ...event, body: "Synthetic body", occurredAt: event.inboxAt, tags: [], attachments: [],
+  } }));
+  handlers.set("event.opened-v2", async () => ({ opened: true }));
+  handlers.set("event.start-conversation", start);
+  t.after(() => setLocale("en"));
+
+  setLocale("zh-cn");
+  const props = screenProps();
+  const zhTree = await render(t, createElement(EventDetailScreen, props));
+  const zhConfirm = zhTree.root.findAllByType("button").find(node =>
+    node.findAllByType("span").some(text => text.children.includes("Confirm and start")));
+  assert.ok(zhConfirm);
+  await act(async () => zhConfirm.props.onPress());
+  assert.deepEqual(start.mock.calls[0].arguments, [{ eventId: event.id, confirmed: true, locale: "zh-CN" }]);
+
+  setLocale("not_a_valid_locale\noverride");
+  const badTree = await render(t, createElement(EventDetailScreen, props));
+  const badConfirm = badTree.root.findAllByType("button").find(node =>
+    node.findAllByType("span").some(text => text.children.includes("Confirm and start")));
+  assert.ok(badConfirm);
+  await act(async () => badConfirm.props.onPress());
+  assert.deepEqual(start.mock.calls[1].arguments, [{ eventId: event.id, confirmed: true }]);
 });
 
 test("sidebar ignores older revisions and resets its badge after daemon restart", async (t) => {
