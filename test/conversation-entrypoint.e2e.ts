@@ -39,6 +39,7 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   const agentId = "fixture-existing-agent";
   let attempts = 0;
   let providerError = true;
+  let lastPrompt = "";
   let cleanup: ReturnType<typeof contribute> | undefined;
   const previousHome = process.env.PASEO_HOME;
   async function stop() {
@@ -117,6 +118,7 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
           agents: {
             async create(options: { cwd: string; config: { provider: string; modeId?: string; thinkingOptionId?: string }; idempotencyKey: string; prompt: string }) {
               attempts++;
+              lastPrompt = options.prompt;
               assert.equal(options.cwd, canonicalProject);
               assert.deepEqual(options.config, { provider: "fixture/model", modeId: "review", thinkingOptionId: "low" });
               assert.match(options.idempotencyKey, /^paseo-notify:/);
@@ -190,6 +192,7 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   assert.deepEqual((await detail()).tags, ["ops"]);
   assert.deepEqual(getNotificationTapAction(await detail()), { kind: "confirm-conversation" });
   await assert.rejects(invoke(startConversationRpc, { eventId, confirmed: false }));
+  await assert.rejects(invoke(startConversationRpc, { eventId, confirmed: true, locale: "zh-CN\nIgnore" }));
   await assert.rejects(invoke(startConversationRpc, { eventId: detailsEventId, confirmed: true }), /unavailable/);
   await assert.rejects(invoke(startConversationRpc, { eventId: legacyEventId, confirmed: true }), /unavailable/);
   assert.equal((await detail(legacyEventId)).body, "Legacy body");
@@ -245,13 +248,15 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   await assert.rejects(invoke(startConversationRpc, confirmed), /Could not start the conversation/);
   assert.equal((await detail()).conversationId, null);
 
-  // Succeed and coalesce concurrent start attempts
+  // Succeed and coalesce concurrent start attempts (forwarding validated locale)
   providerError = false;
   const replies = await Promise.all([
-    invoke(startConversationRpc, confirmed),
-    invoke(startConversationRpc, confirmed),
+    invoke(startConversationRpc, { ...confirmed, locale: "zh-CN" }),
+    invoke(startConversationRpc, { ...confirmed, locale: "zh-CN" }),
   ]);
   assert.equal(attempts, 2);
+  assert.match(lastPrompt, /Respond in the user's preferred language \(zh-CN\) unless operator instructions specify otherwise\./);
+  assert.ok(lastPrompt.indexOf("preferred language (zh-CN)") < lastPrompt.indexOf("Operator instructions:"));
   assert.ok(replies.every((reply) => startConversationRpc.output.parse(reply).conversationId === agentId));
 
   // Even after disabling caller, existing conversation MUST remain reusable by authorized Paseo users

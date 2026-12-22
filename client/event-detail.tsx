@@ -10,6 +10,7 @@ import {
   attachmentChunkRpc,
   eventDetailV2Rpc,
   markUnreadRpc,
+  normalizeConversationLocale,
   notificationOpenedV2Rpc,
   startConversationRpc,
 } from "../shared/rpc";
@@ -35,7 +36,7 @@ function AttachmentPreview({
   platform: "ios" | "android" | "web";
   requestChunk: (input: RpcInput<typeof attachmentChunkRpc>) => Promise<RpcOutput<typeof attachmentChunkRpc>>;
 }) {
-  const { t } = useTranslation(notifyMessages);
+  const { t, locale } = useTranslation(notifyMessages);
   const [uri, setUri] = useState<string | null>(null);
   const [error, setError] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
@@ -125,7 +126,7 @@ export function EventDetailScreen({
   navigation,
   openScreen,
 }: PluginScreenProps) {
-  const { t } = useTranslation(notifyMessages);
+  const { t, locale } = useTranslation(notifyMessages);
   const toast = useToast();
   const hosts = useHosts();
   const hostStatus = hosts.find((entry) => entry.serverId === host.id)?.status ?? "online";
@@ -230,7 +231,12 @@ export function EventDetailScreen({
     setStarting(true);
     setError(null);
     try {
-      const result = await startConversation({ eventId: targetEventId, confirmed: true });
+      const preferredLocale = normalizeConversationLocale(locale);
+      const result = await startConversation({
+        eventId: targetEventId,
+        confirmed: true,
+        ...(preferredLocale ? { locale: preferredLocale } : {}),
+      });
       if (latestEventId.current === targetEventId) navigation?.openAgent({ agentId: result.conversationId });
     } catch {
       if (latestEventId.current === targetEventId) {

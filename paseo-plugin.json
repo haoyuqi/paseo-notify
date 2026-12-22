@@ -11,6 +11,27 @@
     "assets/promo-architecture.jpg"
   ],
   "translations": {
+    "ar": {
+      "description": "مركز إشعارات وصندوق وارد مستضاف ذاتياً لـ Paseo: تنبيهات HTTP خاصة، دون فقدان أي إشعارات فورية، مع فرز عبر Agent بعد التأكيد."
+    },
+    "es": {
+      "description": "Centro de notificaciones y bandeja de entrada autoalojada para Paseo: alertas HTTP privadas, sin notificaciones perdidas y diagnóstico con Agent previa confirmación."
+    },
+    "fr": {
+      "description": "Centre de notifications et boîte de réception auto-hébergés pour Paseo : alertes HTTP privées, aucune notification perdue et diagnostic Agent sur confirmation."
+    },
+    "ja": {
+      "description": "Paseo 向けセルフホスト通知ハブ＆受信トレイ：プライベート HTTP 通知、取りこぼしゼロのプッシュ、確認付き Agent トリアージ。"
+    },
+    "ko": {
+      "description": "Paseo용 셀프 호스팅 알림 허브 및 받은 편지함: 프라이빗 HTTP 알림, 누락 없는 푸시, 확인 기반 Agent 트리아지."
+    },
+    "pt-BR": {
+      "description": "Central de notificações e caixa de entrada auto-hospedada para o Paseo: alertas HTTP privados, zero pushes perdidos e triagem com Agent mediante confirmação."
+    },
+    "ru": {
+      "description": "Самостоятельно размещаемый центр уведомлений и папка «Входящие» для Paseo: приватные HTTP-оповещения, без потерянных push-уведомлений и разбор с Agent по подтверждению."
+    },
     "zh-CN": {
       "description": "Paseo 自托管通知中心与收件箱：私网 HTTP 接入、推送不丢失、支持静默入箱与确认式 Agent 排查。"
     }

@@ -39,6 +39,7 @@ Notifications open the **Notification Details** screen by default (`clickBehavio
 
 - **Explicit confirmation**: Tapping the notification asks for confirmation before creating an Agent. Cancelling leaves the notification details readable without sending data to a model provider.
 - **Cross-device reuse**: Once confirmed, tapping the notification again from either mobile or desktop reopens the same Agent conversation.
+- **Client language adaptation**: When starting a new conversation, the client forwards its active Paseo interface locale (all 9 official Paseo languages and standard BCP-47 tags) so the Agent replies in that language by default unless `defaults.prompt` specifies otherwise.
 - **Prompt isolation & fail-closed checks**: `defaults.prompt` is server-side only (never accepted from request payloads) and is framed separately from JSON-serialized `Untrusted event data:`. Both the resolved conversation target and `defaults.prompt` are snapshotted at submission; before first-time Agent creation, the server re-verifies caller `enabled` state, policy, canonical directory (`realpathSync`), and that `defaults.prompt` has not been modified or removed. Already-associated conversations remain reusable.
 
 ## Declarative JSON Mapping

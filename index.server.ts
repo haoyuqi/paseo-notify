@@ -126,9 +126,14 @@ export default function contribute(server: PluginServerContext) {
     return result;
   });
 
-  server.handle(startConversationRpc, async ({ eventId, confirmed }, { paseo }) => {
+  server.handle(startConversationRpc, async ({ eventId, confirmed, locale }, { paseo }) => {
     const runtime = await started;
-    return runtime.startConversation(eventId, confirmed, (options) => paseo.agents.create(options));
+    return runtime.startConversation(
+      eventId,
+      confirmed,
+      (options) => paseo.agents.create(options),
+      { locale },
+    );
   });
 
   return async () => {

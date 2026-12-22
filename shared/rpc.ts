@@ -191,9 +191,29 @@ export const markUnreadRpc = defineRpc({
   ]),
 });
 
+const CONVERSATION_LOCALE_PATTERN = /^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|\d{3}))?$/;
+
+export const conversationLocaleSchema = z.string().max(35).regex(CONVERSATION_LOCALE_PATTERN);
+
+export function normalizeConversationLocale(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 35) return undefined;
+  try {
+    const [canonical] = Intl.getCanonicalLocales(trimmed);
+    return canonical && CONVERSATION_LOCALE_PATTERN.test(canonical) ? canonical : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export const startConversationRpc = defineRpc({
   name: "event.start-conversation",
-  input: z.strictObject({ eventId, confirmed: z.literal(true) }),
+  input: z.strictObject({
+    eventId,
+    confirmed: z.literal(true),
+    locale: conversationLocaleSchema.optional(),
+  }),
   output: z.strictObject({
     eventId,
     conversationId: z.string().min(1),

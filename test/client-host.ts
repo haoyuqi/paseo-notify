@@ -25,6 +25,11 @@ function assertUnexpected() {
   throw new Error("Unexpected toast during screen interaction");
 }
 
+export let currentLocale = "en";
+export function setLocale(locale: string) {
+  currentLocale = locale;
+}
+
 export function defineTranslations({ resources }: { resources: { en: Record<string, string> } }) {
   return {
     message: (key: string) => resources.en[key],
@@ -32,4 +37,7 @@ export function defineTranslations({ resources }: { resources: { en: Record<stri
       resources.en[key].replace(/{{(.*?)}}/g, (_, field) => String(values[field])),
   };
 }
-export const useTranslation = (messages: ReturnType<typeof defineTranslations>) => messages;
+export const useTranslation = (messages: ReturnType<typeof defineTranslations>) => ({
+  ...messages,
+  locale: currentLocale,
+});

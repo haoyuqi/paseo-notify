@@ -402,6 +402,7 @@ export async function startRuntime(
       eventId: string,
       confirmed: boolean,
       createAgent: Parameters<typeof conversations.start>[2],
+      options?: Parameters<typeof conversations.start>[4],
     ): Promise<{ eventId: string; conversationId: string; reused: boolean }> {
       if (confirmed !== true) throw new Error("Conversation requires user confirmation");
       const event = store.getById(eventId);
@@ -420,6 +421,7 @@ export async function startRuntime(
             const updated = store.associateConversation(event.ownerId, event.id, id);
             if (updated?.conversationId) inbox.notifyChanged();
           },
+          options,
         );
         return { eventId, conversationId, reused: false };
       } catch {
