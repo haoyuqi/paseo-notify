@@ -106,11 +106,23 @@ jobs:
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         if: matrix.client == 'android'
+        env:
+          PASEO_NOTIFY_MAESTRO_DEBUG_DIR: ${{ runner.temp }}/maestro-debug
         with:
           api-level: 35
           arch: x86_64
           target: google_apis
           profile: pixel_6
+          ram-size: 4096M
+          disable-spellchecker: true
           script: |
             adb install -g "$RUNNER_TEMP/paseo.apk"
             bash test/run-isolated-daemon.sh android
+      - name: Upload Android Maestro debug artifacts
+        if: failure() && matrix.client == 'android'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-maestro-debug
+          path: ${{ runner.temp }}/maestro-debug
+          if-no-files-found: ignore
+          retention-days: 7
