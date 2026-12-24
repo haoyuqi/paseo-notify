@@ -60,7 +60,7 @@
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="assets/promo-agent-triage.jpg" alt="确认后启动 Agent 会话并带上下文排查" width="100%" />
+      <img src="assets/promo-agent-triage.jpg" alt="在通知详情中选择「启动 Agent 对话」前后的界面与内联确认提示" width="100%" />
     </td>
     <td align="center" width="50%">
       <img src="assets/promo-inbox-features.jpg" alt="来源与级别筛选、关键词搜索、敏感摘要隐藏、打开后自动已读与启动 Agent 前确认" width="100%" />

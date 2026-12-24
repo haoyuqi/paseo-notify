@@ -60,7 +60,7 @@ Your scripts and services submit JSON to a private HTTP endpoint (`127.0.0.1:676
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="assets/promo-agent-triage.jpg" alt="Confirmation-gated Agent conversation launch and investigation" width="100%" />
+      <img src="assets/promo-agent-triage.jpg" alt="Notification details before and after selecting Start conversation, with inline confirmation" width="100%" />
     </td>
     <td align="center" width="50%">
       <img src="assets/promo-inbox-features.jpg" alt="Inbox search and filters, hidden sensitive previews, automatic read marking, and Agent confirmation" width="100%" />
