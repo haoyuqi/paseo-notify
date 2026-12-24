@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { refreshInboxPages } from "../client/inbox-pages.ts";
-import { dayBucketKey, relativeTimeParts } from "../client/inbox-state.ts";
+import { dayBucketKey, mergeRetainedReadItems, relativeTimeParts } from "../client/inbox-state.ts";
 import { eventListRpc } from "../shared/rpc.ts";
 
 const summary = { epoch: "a", revision: 1, unreadCount: 0, hasCriticalUnread: false };
@@ -81,4 +81,31 @@ test("relative time handles future dates, invalid timestamps and full-day bounda
   assert.deepEqual(relativeTimeParts(inboxAt, now - 60_000), { kind: "justNow" });
   assert.deepEqual(relativeTimeParts(inboxAt, now + 86_399_999), { kind: "hours", count: 23 });
   assert.deepEqual(relativeTimeParts(inboxAt, now + 86_400_000), { kind: "days", count: 1 });
+});
+
+test("mergeRetainedReadItems keeps opened rows in order and yields to newer server versions", () => {
+  type Item = Omit<ReturnType<typeof row>, "inboxAt" | "unread" | "status" | "inboxVersion"> & {
+    inboxAt: string;
+    unread: boolean;
+    status: "accepted" | "opened";
+    inboxVersion: number;
+  };
+  const older: Item = { ...row(1), inboxAt: "2026-01-01T11:00:00.000Z", unread: true, status: "accepted", inboxVersion: 2 };
+  const middleRead: Item = { ...row(2), inboxAt: "2026-01-01T11:30:00.000Z", unread: false, status: "opened", inboxVersion: 3 };
+  const newest: Item = { ...row(3), inboxAt: "2026-01-01T12:00:00.000Z", unread: true, status: "accepted", inboxVersion: 1 };
+
+  // Retained read item absent from server list is merged back in inboxAt descending order.
+  const retained = new Map<string, Item>([[middleRead.id, middleRead]]);
+  assert.deepEqual(
+    mergeRetainedReadItems([newest, older], retained).map((item) => [item.id, item.unread]),
+    [[newest.id, true], [middleRead.id, false], [older.id, true]],
+  );
+
+  // When server still returns an older version of the item, retained read copy wins.
+  const staleServerMiddle: Item = { ...middleRead, unread: true, status: "accepted", inboxVersion: 2 };
+  assert.equal(mergeRetainedReadItems([newest, staleServerMiddle], retained)[1].unread, false);
+
+  // When server returns a newer inboxVersion (e.g. re-marked unread), server wins.
+  const remarkUnreadMiddle: Item = { ...middleRead, unread: true, status: "opened", inboxVersion: 4 };
+  assert.equal(mergeRetainedReadItems([newest, remarkUnreadMiddle], retained)[1].unread, true);
 });
