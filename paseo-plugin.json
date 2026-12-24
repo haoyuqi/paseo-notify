@@ -1,7 +1,7 @@
 {
   "id": "paseo-notify",
   "name": "Paseo Notify",
-  "description": "Self-hosted notification hub & Inbox for Paseo: private HTTP alerts, zero lost pushes, and confirmation-gated Agent triage.",
+  "description": "A self-hosted Paseo inbox for private HTTP alerts. Review notifications on your phone or desktop and start an Agent after confirmation.",
   "icon": "assets/icon.png",
   "media": [
     "assets/promo-inbox-hero.jpg",
@@ -12,28 +12,28 @@
   ],
   "translations": {
     "ar": {
-      "description": "مركز إشعارات وصندوق وارد مستضاف ذاتياً لـ Paseo: تنبيهات HTTP خاصة، دون فقدان أي إشعارات فورية، مع فرز عبر Agent بعد التأكيد."
+      "description": "صندوق وارد ذاتي الاستضافة في Paseo لتنبيهات HTTP الخاصة. راجع التنبيهات على الهاتف أو الكمبيوتر وابدأ محادثة مع Agent بعد التأكيد."
     },
     "es": {
-      "description": "Centro de notificaciones y bandeja de entrada autoalojada para Paseo: alertas HTTP privadas, sin notificaciones perdidas y diagnóstico con Agent previa confirmación."
+      "description": "Bandeja de entrada autoalojada de Paseo para alertas HTTP privadas. Revisa los avisos en el móvil o el escritorio y confirma para iniciar un Agent."
     },
     "fr": {
-      "description": "Centre de notifications et boîte de réception auto-hébergés pour Paseo : alertes HTTP privées, aucune notification perdue et diagnostic Agent sur confirmation."
+      "description": "Boîte de réception auto-hébergée de Paseo pour les alertes HTTP privées. Consultez-les sur mobile ou ordinateur et confirmez pour lancer un Agent."
     },
     "ja": {
-      "description": "Paseo 向けセルフホスト通知ハブ＆受信トレイ：プライベート HTTP 通知、取りこぼしゼロのプッシュ、確認付き Agent トリアージ。"
+      "description": "プライベート HTTP 通知を受け取る Paseo のセルフホスト型受信トレイ。スマートフォンやデスクトップで通知を確認し、承認後に Agent を起動できます。"
     },
     "ko": {
-      "description": "Paseo용 셀프 호스팅 알림 허브 및 받은 편지함: 프라이빗 HTTP 알림, 누락 없는 푸시, 확인 기반 Agent 트리아지."
+      "description": "비공개 HTTP 알림을 받는 Paseo 자체 호스팅 받은편지함입니다. 휴대폰이나 데스크톱에서 알림을 검토한 뒤 확인을 거쳐 Agent를 시작할 수 있습니다."
     },
     "pt-BR": {
-      "description": "Central de notificações e caixa de entrada auto-hospedada para o Paseo: alertas HTTP privados, zero pushes perdidos e triagem com Agent mediante confirmação."
+      "description": "Caixa de entrada do Paseo em seu servidor para alertas HTTP privados. Veja os alertas no celular ou computador e confirme para iniciar um Agent."
     },
     "ru": {
-      "description": "Самостоятельно размещаемый центр уведомлений и папка «Входящие» для Paseo: приватные HTTP-оповещения, без потерянных push-уведомлений и разбор с Agent по подтверждению."
+      "description": "Входящие Paseo на вашем сервере для приватных HTTP-оповещений. Просматривайте их на телефоне или компьютере и запускайте Agent после подтверждения."
     },
     "zh-CN": {
-      "description": "Paseo 自托管通知中心与收件箱：私网 HTTP 接入、推送不丢失、支持静默入箱与确认式 Agent 排查。"
+      "description": "Paseo 自托管通知收件箱，支持私网 HTTP 接入和静默投递。在手机或桌面查看告警，确认后再启动 Agent 排查。"
     }
   },
   "requirements": {

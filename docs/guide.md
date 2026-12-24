@@ -9,11 +9,12 @@ This guide covers day-to-day setup and operational workflows for `paseo-notify` 
 Accepted notifications stay browsable inside Paseo through the **Paseo Notify** sidebar entry (with a live unread badge that turns red when an unread `critical` alert exists) and the global desktop Command Center action (`Open Paseo Notify`).
 
 - **Filtering & search**: Narrow the Inbox by read status (`Unread` / `All`), visible `source`, severity (`critical`, `error`, `warning`, `info`), and literal substring search across titles and bodies.
-- **Read-state actions**: Toggle individual rows read or unread directly in the list, mark an opened notification unread from its detail screen (`Mark as unread`), or batch-mark all unread notifications matching the current filters across all pages.
-- **Tap-failure recovery**: Automatic `opened` marking is deferred until detail loading succeeds (except direct opens of an already-linked Agent conversation). If tapping an OS push fails while offline or reconnecting, the event stays unread in the Inbox and reloads automatically once the host comes back online.
+- **Layout and navigation**: On wide screens, select a notification on the left to read it on the right. On narrow screens, choose **Back to list** to return to your previous scroll position.
+- **Automatic read status**: The Inbox starts on **Unread**. Opening the list alone leaves notifications unread. Once the details load, the unread dot disappears and the row stays in place. Switching tabs or changing the search, filters or host resets this view. Find previously read notifications under **All**.
+- **Offline recovery**: If a push fails to open while offline or reconnecting, the alert stays unread. Paseo retries loading the details when the host reconnects.
 - **Sensitive previews**: Notifications with `sensitive: true` always keep their title and hide body previews in the Inbox list; full bodies are shown on the detail screen, while OS pushes use a generic title and summary.
 - **Silent (Inbox-only) delivery**: Set `"silent": true` in the request payload (or `defaults.silent: true` in `callers/<callerId>.json`) to record an event directly into the unread Inbox without sending an OS push. Silent submissions still consume the normal delivery quota; silent `critical` events require `policy.allowSilentCritical: true`.
-- **Lifecycle & retention**: Inbox read state (`unread` / read) is stored independently from the HTTP delivery lifecycle (`status`, `acceptedAt`, `openedAt`). Bulk-marking notifications read never fabricates `openedAt`, and manually marking a notification unread does not extend `retentionDays` (default: 30 days).
+- **Lifecycle and retention**: Inbox read state is separate from the HTTP delivery lifecycle (`status`, `acceptedAt`, `openedAt`). Reading a notification does not extend its retention period (`retentionDays`, 30 days by default).
 
 ## Agent Conversations
 
@@ -37,8 +38,8 @@ Notifications open the **Notification Details** screen by default (`clickBehavio
 
 ### Safety & Reuse Guarantees
 
-- **Explicit confirmation**: Tapping the notification asks for confirmation before creating an Agent. Cancelling leaves the notification details readable without sending data to a model provider.
-- **Cross-device reuse**: Once confirmed, tapping the notification again from either mobile or desktop reopens the same Agent conversation.
+- **Explicit confirmation**: Open the notification and select **Start conversation** below the message. Review the inline prompt and choose **Confirm and start** to share the event with the selected model provider. **Cancel** keeps the details open without sharing the event.
+- **Cross-device reuse**: Open the same notification on your phone or desktop and select **Open conversation** to continue the existing conversation.
 - **Client language adaptation**: When starting a new conversation, the client forwards its active Paseo interface locale (all 9 official Paseo languages and standard BCP-47 tags) so the Agent replies in that language by default unless `defaults.prompt` specifies otherwise.
 - **Prompt isolation & fail-closed checks**: `defaults.prompt` is server-side only (never accepted from request payloads) and is framed separately from JSON-serialized `Untrusted event data:`. Both the resolved conversation target and `defaults.prompt` are snapshotted at submission; before first-time Agent creation, the server re-verifies caller `enabled` state, policy, canonical directory (`realpathSync`), and that `defaults.prompt` has not been modified or removed. Already-associated conversations remain reusable.
 
