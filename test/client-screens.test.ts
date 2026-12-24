@@ -211,6 +211,114 @@ test("unread tab retains opened notifications in-place across live refreshes unt
   assert.doesNotMatch(emptyOutput, /View all notifications/);
 });
 
+test("reopening the currently selected notification reloads details and acknowledges newer unread versions", async (t) => {
+  let version = 7;
+  const detailCalls: unknown[] = [];
+  const openedCalls: unknown[] = [];
+
+  handlers.set("event.list", async () => ({
+    items: [{ ...secondEvent, unread: true, inboxVersion: version }],
+    summary: { ...summary, revision: version },
+    nextCursor: null,
+  }));
+  handlers.set("event.detail-v2", async (input) => {
+    detailCalls.push(input);
+    return {
+      ok: true,
+      event: {
+        ...secondEvent,
+        unread: true,
+        inboxVersion: version,
+        body: `Detail body v${version}`,
+        occurredAt: secondEvent.inboxAt,
+        tags: [],
+        attachments: [],
+      },
+    };
+  });
+  handlers.set("event.opened-v2", async (input) => {
+    openedCalls.push(input);
+    return { opened: true, unread: false, inboxVersion: version + 1 };
+  });
+
+  const tree = await render(t, createElement(NotificationListScreen, screenProps({ compact: false })));
+  const firstClickRow = tree.root.findAllByType("main")[0].find((node) =>
+    node.type === "button" && node.props.accessibilityLabel?.includes("Build finished"));
+  await act(async () => firstClickRow.props.onPress());
+  assert.equal(detailCalls.length, 1);
+  assert.deepEqual(openedCalls, [{ eventId: secondEvent.id, expectedInboxVersion: 7 }]);
+
+  // Another client marks the same notification unread again at a newer inboxVersion.
+  version = 9;
+  await act(async () => publish({ ...summary, revision: 9, unreadCount: 1 }));
+
+  // Re-clicking the already-selected row must reload detail and acknowledge the newer version.
+  const secondClickRow = tree.root.findAllByType("main")[0].find((node) =>
+    node.type === "button" && node.props.accessibilityLabel?.includes("Build finished"));
+  await act(async () => secondClickRow.props.onPress());
+  assert.equal(detailCalls.length, 2);
+  assert.match(JSON.stringify(tree.toJSON()), /Detail body v9/);
+  assert.deepEqual(openedCalls, [
+    { eventId: secondEvent.id, expectedInboxVersion: 7 },
+    { eventId: secondEvent.id, expectedInboxVersion: 9 },
+  ]);
+});
+
+test("delayed read acknowledgments from a previous filter session do not leak into a new unread filter session", async (t) => {
+  let serverUnreadItems = [secondEvent];
+  let resolveOpened!: (value: unknown) => void;
+  const openedPromise = new Promise((resolve) => { resolveOpened = resolve; });
+
+  handlers.set("event.list", async (input) => {
+    const req = input as { filter?: string };
+    return {
+      items: req.filter === "unread" ? serverUnreadItems : [{ ...secondEvent, unread: false, status: "opened", inboxVersion: 8 }],
+      summary: { ...summary, unreadCount: serverUnreadItems.length },
+      nextCursor: null,
+    };
+  });
+  handlers.set("event.detail-v2", async () => ({
+    ok: true,
+    event: {
+      ...secondEvent,
+      body: "Delayed ack body",
+      occurredAt: secondEvent.inboxAt,
+      tags: [],
+      attachments: [],
+    },
+  }));
+  handlers.set("event.opened-v2", async () => openedPromise);
+
+  const tree = await render(t, createElement(NotificationListScreen, screenProps({ compact: false })));
+  const unreadRow = tree.root.findAllByType("main")[0].find((node) =>
+    node.type === "button" && node.props.accessibilityLabel?.startsWith("Unread, Build finished"));
+  await act(async () => { unreadRow.props.onPress(); });
+
+  // Before event.opened-v2 resolves, switch All -> Unread (new filter session where Unread is empty).
+  serverUnreadItems = [];
+  const allTab = findButtonByText(tree.root, "All");
+  assert.ok(allTab);
+  await act(async () => allTab.props.onPress());
+  const unreadTab = findButtonByText(tree.root, "Unread");
+  assert.ok(unreadTab);
+  await act(async () => unreadTab.props.onPress());
+  assert.match(JSON.stringify(tree.toJSON()), /No unread notifications/);
+
+  // Now resolve the delayed event.opened-v2 from the prior filter session.
+  await act(async () => {
+    resolveOpened({ opened: true, unread: false, inboxVersion: 8 });
+    await Promise.resolve();
+  });
+
+  // The new Unread filter session must remain empty (no leaked retained row).
+  const listPane = tree.root.findAllByType("main")[0];
+  assert.ok(listPane.findAllByType("span").some((text) => text.children.join("").includes("No unread notifications")));
+  assert.equal(
+    listPane.findAllByType("button").filter((node) => node.props.accessibilityLabel?.includes("Build finished")).length,
+    0,
+  );
+});
+
 test("narrow screens open detail in-place, return to origin inbox state, and preserve selection across 820px", async (t) => {
   handlers.set("event.list", async () => ({
     items: [secondEvent],

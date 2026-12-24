@@ -129,6 +129,7 @@ export interface EventDetailViewProps {
   openScreen: PluginScreenProps["openScreen"];
   embedded?: boolean;
   isWide?: boolean;
+  reloadKey?: number;
   onBack?: () => void;
   onEventRead?: (eventId: string, inboxVersion: number) => void;
 }
@@ -142,6 +143,7 @@ export function EventDetailView({
   openScreen,
   embedded = false,
   isWide = !layout.compact,
+  reloadKey = 0,
   onBack,
   onEventRead,
 }: EventDetailViewProps) {
@@ -235,7 +237,7 @@ export function EventDetailView({
       if (active) setLoading(false);
     });
     return () => { active = false; };
-  }, [getDetail, markOpened, eventId, detailRetry, embedded, t]);
+  }, [getDetail, markOpened, eventId, detailRetry, reloadKey, embedded, t]);
 
   // Automatically retry loading when host transitions back online after an error/disconnect.
   useEffect(() => {

@@ -74,6 +74,8 @@ function HostInbox({
   const [searchText, setSearchText] = useState("");
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectionRev, setSelectionRev] = useState(0);
+  const [selectionSession, setSelectionSession] = useState(0);
   const [retainedReadItems, setRetainedReadItems] = useState<ReadonlyMap<string, InboxItem>>(
     () => new Map(),
   );
@@ -118,6 +120,7 @@ function HostInbox({
   const loadedItems = useRef<InboxItem[]>([]);
   const scrollViewRef = useRef<NativeScrollView | null>(null);
   const scrollOffsetRef = useRef(0);
+  const filterSessionRef = useRef(0);
   const openedCandidatesRef = useRef<Map<string, InboxItem>>(new Map());
   const readFilterRef = useRef(readFilter);
   readFilterRef.current = readFilter;
@@ -127,8 +130,14 @@ function HostInbox({
   const loadedSnapshotRef = useRef<InboxSnapshot | null>(null);
   const refreshTriggerRef = useRef<() => void>(() => {});
 
-  const retainOpenedItem = useCallback((eventId: string, inboxVersion?: number) => {
-    if (readFilterRef.current !== "unread") return;
+  const retainOpenedItem = useCallback((eventId: string, inboxVersion: number | undefined, sessionId: number) => {
+    if (
+      sessionId !== filterSessionRef.current ||
+      readFilterRef.current !== "unread" ||
+      !openedCandidatesRef.current.has(eventId)
+    ) {
+      return;
+    }
     const base =
       loadedItems.current.find((entry) => entry.id === eventId) ??
       openedCandidatesRef.current.get(eventId);
@@ -223,6 +232,7 @@ function HostInbox({
   };
 
   useEffect(() => {
+    filterSessionRef.current += 1;
     loadedItems.current = [];
     scrollOffsetRef.current = 0;
     openedCandidatesRef.current.clear();
@@ -305,6 +315,8 @@ function HostInbox({
       openedCandidatesRef.current.set(item.id, item);
     }
     setSelectedId(item.id);
+    setSelectionRev((rev) => rev + 1);
+    setSelectionSession(filterSessionRef.current);
   }
 
   function handleCloseNarrowDetail() {
@@ -605,8 +617,9 @@ function HostInbox({
           openScreen={openScreen}
           embedded={false}
           isWide={false}
+          reloadKey={selectionRev}
           onBack={handleCloseNarrowDetail}
-          onEventRead={retainOpenedItem}
+          onEventRead={(id, version) => retainOpenedItem(id, version, selectionSession)}
         />
       ) : (
         <>
@@ -951,7 +964,8 @@ function HostInbox({
               openScreen={openScreen}
               embedded={true}
               isWide={isWide}
-              onEventRead={retainOpenedItem}
+              reloadKey={selectionRev}
+              onEventRead={(id, version) => retainOpenedItem(id, version, selectionSession)}
             />
           </View>
         ) : null}
