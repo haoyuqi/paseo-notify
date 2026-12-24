@@ -5,11 +5,10 @@ import { useHosts, useRpc, useTranslation } from "@getpaseo/plugin/client";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, Pressable, ScrollView, Text, View } from "react-native";
-import { DocumentFrame, useToast } from "@getpaseo/plugin/client/ui";
+import { DocumentFrame } from "@getpaseo/plugin/client/ui";
 import {
   attachmentChunkRpc,
   eventDetailV2Rpc,
-  markUnreadRpc,
   normalizeConversationLocale,
   notificationOpenedV2Rpc,
   startConversationRpc,
@@ -36,7 +35,7 @@ function AttachmentPreview({
   platform: "ios" | "android" | "web";
   requestChunk: (input: RpcInput<typeof attachmentChunkRpc>) => Promise<RpcOutput<typeof attachmentChunkRpc>>;
 }) {
-  const { t, locale } = useTranslation(notifyMessages);
+  const { t } = useTranslation(notifyMessages);
   const [uri, setUri] = useState<string | null>(null);
   const [error, setError] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
@@ -81,8 +80,11 @@ function AttachmentPreview({
   }, [attachment.mime, eventId, index, platform, requestChunk, retryCount]);
 
   return (
-    <View style={{ marginTop: 12 }}>
-      <Text accessibilityRole="text" style={{ color: colors.foreground, marginBottom: 6 }}>
+    <View style={{ marginTop: 18 }}>
+      <Text
+        accessibilityRole="text"
+        style={{ color: colors.foreground, fontSize: 14, lineHeight: 20, marginBottom: 8 }}
+      >
         {attachment.name} · {(attachment.size / 1024).toFixed(0)} KB
       </Text>
       {attachment.mime === "application/pdf" ? error ? (
@@ -94,7 +96,7 @@ function AttachmentPreview({
         </View>
       ) : (
         platform === "web" && uri ? (
-          <View style={{ height: 440, width: "100%" }}>
+          <View style={{ height: 440, width: "100%", borderRadius: 8, overflow: "hidden" }}>
             <DocumentFrame url={uri} testID={`pdf-preview-${index}`} />
           </View>
         ) : platform === "web" ? (
@@ -109,7 +111,7 @@ function AttachmentPreview({
           accessibilityLabel={`Preview of ${attachment.name}`}
           source={{ uri }}
           resizeMode="contain"
-          style={{ width: "100%", height: 280, backgroundColor: colors.surface1 }}
+          style={{ width: "100%", height: 280, backgroundColor: colors.surface1, borderRadius: 8 }}
         />
       ) : (
         <Text style={{ color: colors.foregroundMuted }}>{t("imageLoading")}</Text>
@@ -118,36 +120,63 @@ function AttachmentPreview({
   );
 }
 
-export function EventDetailScreen({
+export interface EventDetailViewProps {
+  eventId?: string | null;
+  theme: PluginScreenProps["theme"];
+  host: PluginScreenProps["host"];
+  layout: PluginScreenProps["layout"];
+  navigation?: PluginScreenProps["navigation"];
+  openScreen: PluginScreenProps["openScreen"];
+  embedded?: boolean;
+  isWide?: boolean;
+  reloadKey?: number;
+  onBack?: () => void;
+  onEventRead?: (eventId: string, inboxVersion: number) => void;
+}
+
+export function EventDetailView({
+  eventId,
   theme,
   host,
   layout,
-  params,
   navigation,
   openScreen,
-}: PluginScreenProps) {
+  embedded = false,
+  isWide = !layout.compact,
+  reloadKey = 0,
+  onBack,
+  onEventRead,
+}: EventDetailViewProps) {
   const { t, locale } = useTranslation(notifyMessages);
-  const toast = useToast();
   const hosts = useHosts();
   const hostStatus = hosts.find((entry) => entry.serverId === host.id)?.status ?? "online";
   const prevHostStatus = useRef(hostStatus);
 
-  const latestEventId = useRef(params.eventId);
-  latestEventId.current = params.eventId;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const latestEventId = useRef(eventId ?? undefined);
+  latestEventId.current = eventId ?? undefined;
+  const onEventReadRef = useRef(onEventRead);
+  onEventReadRef.current = onEventRead;
 
   const getDetail = useRpc(eventDetailV2Rpc);
   const markOpened = useRpc(notificationOpenedV2Rpc);
-  const markUnread = useRpc(markUnreadRpc);
   const requestChunk = useRpc(attachmentChunkRpc);
   const startConversation = useRpc(startConversationRpc);
 
   const [detail, setDetail] = useState<EventDetail | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(eventId));
   const [confirming, setConfirming] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [markingUnread, setMarkingUnread] = useState(false);
+  const startingRef = useRef(false);
   const [detailRetry, setDetailRetry] = useState(0);
 
   useEffect(() => {
@@ -156,14 +185,16 @@ export function EventDetailScreen({
     setNotFound(false);
     setConfirming(false);
     setStarting(false);
-    setLoading(true);
+    startingRef.current = false;
     setError(null);
-    const eventId = params.eventId;
+
     if (!eventId) {
-      setError(t("missingEventId"));
+      if (!embedded) setError(t("missingEventId"));
       setLoading(false);
-      return;
+      return () => { active = false; };
     }
+
+    setLoading(true);
     void loadNotificationDetail(() => getDetail({ eventId }), () => active).then(
       (result) => {
         if (!active || !result) return;
@@ -173,7 +204,6 @@ export function EventDetailScreen({
         }
         const loaded = result.event;
         setDetail(loaded);
-        setConfirming(getNotificationTapAction(loaded).kind === "confirm-conversation");
         if (loaded.status !== "opened" || loaded.unread) {
           void markOpened({
             eventId,
@@ -181,16 +211,21 @@ export function EventDetailScreen({
           })
             .then((openedResult) => {
               if (!active || !openedResult.opened) return;
+              const nextVersion = openedResult.inboxVersion ?? loaded.inboxVersion;
+              const nextUnread = openedResult.unread ?? false;
               setDetail((current) =>
                 current && current.id === eventId
                   ? {
                       ...current,
                       status: "opened",
-                      unread: openedResult.unread ?? false,
-                      inboxVersion: openedResult.inboxVersion ?? current.inboxVersion,
+                      unread: nextUnread,
+                      inboxVersion: nextVersion,
                     }
                   : current,
               );
+              if (!nextUnread) {
+                onEventReadRef.current?.(eventId, nextVersion);
+              }
             })
             .catch(() => undefined);
         }
@@ -202,31 +237,128 @@ export function EventDetailScreen({
       if (active) setLoading(false);
     });
     return () => { active = false; };
-  }, [getDetail, markOpened, params.eventId, detailRetry, t]);
+  }, [getDetail, markOpened, eventId, detailRetry, reloadKey, embedded, t]);
 
   // Automatically retry loading when host transitions back online after an error/disconnect.
   useEffect(() => {
     const previous = prevHostStatus.current;
     prevHostStatus.current = hostStatus;
-    if (previous !== "online" && hostStatus === "online" && !detail && !notFound && Boolean(params.eventId)) {
+    if (previous !== "online" && hostStatus === "online" && !detail && !notFound && Boolean(eventId)) {
       setDetailRetry((count) => count + 1);
     }
-  }, [hostStatus, detail, notFound, params.eventId]);
+  }, [hostStatus, detail, notFound, eventId]);
 
-  const visibleDetail = detail?.id === params.eventId ? detail : null;
+  const visibleDetail = eventId && detail?.id === eventId ? detail : null;
 
   const styles = useMemo(() => ({
     screen: { flex: 1, backgroundColor: theme.colors.surface0 },
+    container: {
+      width: "100%" as const,
+      maxWidth: 820,
+      alignSelf: "center" as const,
+      paddingHorizontal: isWide ? 40 : 18,
+      paddingVertical: isWide ? 32 : 18,
+      paddingBottom: 40,
+    },
     text: { color: theme.colors.foreground },
     muted: { color: theme.colors.foregroundMuted },
-    button: { backgroundColor: theme.colors.accent, padding: 14, borderRadius: 10, marginTop: 14 },
-    buttonText: { color: theme.colors.accentForeground, fontWeight: "600" as const, textAlign: "center" as const },
-    secondaryButton: { borderWidth: 1, borderColor: theme.colors.border, padding: 12, borderRadius: 10, marginTop: 10 },
-  }), [theme, layout.compact]);
+    metaRow: {
+      flexDirection: "row" as const,
+      alignItems: "center" as const,
+      flexWrap: "wrap" as const,
+      columnGap: 12,
+      rowGap: 6,
+    },
+    backButton: {
+      minHeight: 36,
+      justifyContent: "center" as const,
+      paddingRight: 4,
+    },
+    backText: {
+      fontSize: 14,
+      fontWeight: "500" as const,
+      color: theme.colors.accent,
+    },
+    metaText: {
+      fontSize: 13,
+      lineHeight: 20,
+      color: theme.colors.foregroundMuted,
+    },
+    title: {
+      color: theme.colors.foreground,
+      fontSize: isWide ? 25 : 22,
+      lineHeight: isWide ? 34 : 30,
+      fontWeight: "700" as const,
+      marginTop: 18,
+      marginBottom: 16,
+    },
+    body: {
+      color: theme.colors.foreground,
+      fontSize: 15,
+      lineHeight: 26,
+    },
+    agentSection: {
+      marginTop: 28,
+      paddingTop: 20,
+      borderTopWidth: 1,
+      borderTopColor: theme.colors.border,
+    },
+    actionRow: {
+      flexDirection: "row" as const,
+      flexWrap: "wrap" as const,
+      alignItems: "center" as const,
+      gap: 10,
+      marginTop: 14,
+    },
+    outlineButton: {
+      borderWidth: 1,
+      borderColor: theme.colors.border,
+      paddingHorizontal: 16,
+      paddingVertical: 10,
+      minHeight: 40,
+      borderRadius: 8,
+      alignItems: "center" as const,
+      justifyContent: "center" as const,
+      alignSelf: "flex-start" as const,
+    },
+    outlineButtonText: {
+      color: theme.colors.accent,
+      fontSize: 14,
+      fontWeight: "500" as const,
+    },
+    primaryButton: {
+      backgroundColor: theme.colors.accent,
+      paddingHorizontal: 16,
+      paddingVertical: 12,
+      minHeight: 44,
+      borderRadius: 10,
+      alignItems: "center" as const,
+      justifyContent: "center" as const,
+      marginTop: 14,
+    },
+    primaryButtonText: {
+      color: theme.colors.accentForeground,
+      fontSize: 14,
+      fontWeight: "600" as const,
+      textAlign: "center" as const,
+    },
+    secondaryButton: {
+      borderWidth: 1,
+      borderColor: theme.colors.border,
+      paddingHorizontal: 16,
+      paddingVertical: 12,
+      minHeight: 44,
+      borderRadius: 10,
+      alignItems: "center" as const,
+      justifyContent: "center" as const,
+      marginTop: 10,
+    },
+  }), [theme, isWide]);
 
   async function confirmStart() {
-    if (!visibleDetail) return;
+    if (!visibleDetail || startingRef.current) return;
     const targetEventId = visibleDetail.id;
+    startingRef.current = true;
     setConfirming(false);
     setStarting(true);
     setError(null);
@@ -237,71 +369,118 @@ export function EventDetailScreen({
         confirmed: true,
         ...(preferredLocale ? { locale: preferredLocale } : {}),
       });
-      if (latestEventId.current === targetEventId) navigation?.openAgent({ agentId: result.conversationId });
+      if (mountedRef.current && latestEventId.current === targetEventId) {
+        setDetail((current) =>
+          current && current.id === targetEventId
+            ? { ...current, conversationId: result.conversationId }
+            : current,
+        );
+        navigation?.openAgent({ agentId: result.conversationId });
+      }
     } catch {
-      if (latestEventId.current === targetEventId) {
+      if (mountedRef.current && latestEventId.current === targetEventId) {
         setError(t("conversationStartError"));
       }
     } finally {
-      if (latestEventId.current === targetEventId) setStarting(false);
+      startingRef.current = false;
+      if (mountedRef.current && latestEventId.current === targetEventId) {
+        setStarting(false);
+      }
     }
   }
 
-  async function handleMarkUnread() {
-    if (!visibleDetail || markingUnread) return;
-    setMarkingUnread(true);
-    try {
-      const result = await markUnread({ eventId: visibleDetail.id });
-      if (result.ok) {
-        toast.show(t("markedUnread"));
-        openScreen({ screenId: "notifications" });
-      }
-    } catch {
-      toast.error(t("offlineDetailError"));
-    } finally {
-      setMarkingUnread(false);
+  function handleBack() {
+    if (onBack) {
+      onBack();
+      return;
     }
+    const browserHistory = (globalThis as { history?: { length?: number; back?: () => void } }).history;
+    if (
+      layout.platform === "web" &&
+      browserHistory &&
+      typeof browserHistory.length === "number" &&
+      browserHistory.length > 1 &&
+      typeof browserHistory.back === "function"
+    ) {
+      browserHistory.back();
+      return;
+    }
+    openScreen({ screenId: "notifications" });
+  }
+
+  if (embedded && !eventId) {
+    return (
+      <View style={{ ...styles.screen, alignItems: "center", justifyContent: "center", padding: 32 }}>
+        <Text style={{ fontSize: 14, color: theme.colors.foregroundMuted, textAlign: "center" }}>
+          {t("selectNotificationPrompt")}
+        </Text>
+      </View>
+    );
   }
 
   const showConnectingState = !visibleDetail && !notFound && hostStatus === "connecting";
+  const canStartAgent = visibleDetail
+    ? Boolean(visibleDetail.conversationId) || getNotificationTapAction(visibleDetail).kind === "confirm-conversation"
+    : false;
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={{
-      width: "100%", maxWidth: 760, alignSelf: "center",
-      padding: layout.compact ? 16 : 24, paddingBottom: 32,
-    }}>
-      {loading && !showConnectingState ? <Text style={styles.text}>{t("loadingNotification")}</Text> : null}
+    <ScrollView
+      key={eventId ?? "empty"}
+      style={styles.screen}
+      contentContainerStyle={styles.container}
+    >
+      {!embedded && !visibleDetail ? (
+        <View style={{ marginBottom: 14 }}>
+          <Pressable
+            accessibilityRole="button"
+            style={styles.backButton}
+            onPress={handleBack}
+          >
+            <Text style={styles.backText}>‹ {t("backToList")}</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {loading && !showConnectingState ? (
+        <Text style={styles.muted}>{t("loadingNotification")}</Text>
+      ) : null}
 
       {showConnectingState ? (
         <View>
           <Text style={{ ...styles.text, fontSize: 17, fontWeight: "600" }}>{t("connectingTitle")}</Text>
           <Text style={{ ...styles.muted, marginTop: 8, lineHeight: 20 }}>{t("connectingDetailDesc")}</Text>
-          <Pressable
-            accessibilityRole="button"
-            style={styles.secondaryButton}
-            onPress={() => openScreen({ screenId: "notifications" })}
-          >
-            <Text style={{ ...styles.text, textAlign: "center" }}>{t("viewAllNotifications")}</Text>
-          </Pressable>
+          {!embedded ? (
+            <Pressable
+              accessibilityRole="button"
+              style={styles.secondaryButton}
+              onPress={() => (onBack ? onBack() : openScreen({ screenId: "notifications" }))}
+            >
+              <Text style={{ ...styles.text, textAlign: "center" }}>{t("viewAllNotifications")}</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : notFound ? (
         <View>
           <Text style={{ ...styles.text, fontSize: 17, fontWeight: "600" }}>{t("notFoundTitle")}</Text>
           <Text style={{ ...styles.muted, marginTop: 8, lineHeight: 20 }}>{t("notFoundDesc")}</Text>
-          <Pressable
-            accessibilityRole="button"
-            style={styles.button}
-            onPress={() => openScreen({ screenId: "notifications" })}
-          >
-            <Text style={styles.buttonText}>{t("viewAllNotifications")}</Text>
-          </Pressable>
+          {!embedded ? (
+            <Pressable
+              accessibilityRole="button"
+              style={styles.primaryButton}
+              onPress={() => (onBack ? onBack() : openScreen({ screenId: "notifications" }))}
+            >
+              <Text style={styles.primaryButtonText}>{t("viewAllNotifications")}</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
       {!showConnectingState && error ? (
-        <View style={{ marginBottom: 10 }}>
-          <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger, marginBottom: 6 }}>{error}</Text>
-          {!visibleDetail && Boolean(params.eventId) ? (
+        <View style={{ marginBottom: 12 }}>
+          <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger, marginBottom: 6 }}>
+            {error}
+          </Text>
+          {!visibleDetail && Boolean(eventId) ? (
             <Text style={{ ...styles.muted, lineHeight: 20 }}>{t("offlineDetailHint")}</Text>
           ) : null}
         </View>
@@ -309,51 +488,51 @@ export function EventDetailScreen({
 
       {!showConnectingState && error && !visibleDetail ? (
         <View>
-          {Boolean(params.eventId) ? (
+          {Boolean(eventId) ? (
             <Pressable
               accessibilityRole="button"
-              style={styles.button}
+              style={styles.primaryButton}
               onPress={() => setDetailRetry((count) => count + 1)}
             >
-              <Text style={styles.buttonText}>{t("retry")}</Text>
+              <Text style={styles.primaryButtonText}>{t("retry")}</Text>
             </Pressable>
           ) : null}
-          <Pressable
-            accessibilityRole="button"
-            style={styles.secondaryButton}
-            onPress={() => openScreen({ screenId: "notifications" })}
-          >
-            <Text style={{ ...styles.text, textAlign: "center" }}>{t("viewAllNotifications")}</Text>
-          </Pressable>
-        </View>
-      ) : null}
-
-      {confirming && visibleDetail && !visibleDetail.conversationId ? (
-        <View accessibilityRole="alert" style={{ marginTop: 18, padding: 16, borderRadius: 12, backgroundColor: theme.colors.surface1 }}>
-          <Text style={{ ...styles.text, fontSize: 17, fontWeight: "700" }}>{t("confirmConversationTitle")}</Text>
-          <Text style={{ ...styles.text, marginTop: 8 }}>{t("confirmConversationBody")}</Text>
-          <Pressable accessibilityRole="button" style={styles.button} onPress={() => void confirmStart()}>
-            <Text style={styles.buttonText}>{t("confirmAndStart")}</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" style={styles.secondaryButton} onPress={() => setConfirming(false)}>
-            <Text style={{ ...styles.text, textAlign: "center" }}>{t("cancel")}</Text>
-          </Pressable>
+          {!embedded ? (
+            <Pressable
+              accessibilityRole="button"
+              style={styles.secondaryButton}
+              onPress={() => (onBack ? onBack() : openScreen({ screenId: "notifications" }))}
+            >
+              <Text style={{ ...styles.text, textAlign: "center" }}>{t("viewAllNotifications")}</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
       {visibleDetail ? (
         <>
-          <Text style={{ ...styles.text, fontSize: 22, fontWeight: "700", marginBottom: 8 }}>{visibleDetail.title}</Text>
-          <Text style={{ ...styles.muted, lineHeight: 21 }}>
-            {visibleDetail.source} · {t(severityKeys[visibleDetail.severity])}
-          </Text>
-          <Text style={{ ...styles.muted, marginTop: 4 }}>{new Date(visibleDetail.occurredAt).toLocaleString()}</Text>
-          {visibleDetail.tags.length > 0 ? (
-            <Text style={{ ...styles.muted, fontSize: 13, lineHeight: 19, marginTop: 8 }}>
-              {visibleDetail.tags.join(" · ")}
+          <View style={styles.metaRow}>
+            {!embedded ? (
+              <Pressable
+                accessibilityRole="button"
+                style={styles.backButton}
+                onPress={handleBack}
+              >
+                <Text style={styles.backText}>‹ {t("backToList")}</Text>
+              </Pressable>
+            ) : null}
+            <Text style={styles.metaText}>
+              {visibleDetail.source} · {t(severityKeys[visibleDetail.severity])}
             </Text>
-          ) : null}
-          <Text selectable style={{ ...styles.text, fontSize: 16, lineHeight: 24, marginTop: 20 }}>{visibleDetail.body}</Text>
+            <Text style={styles.metaText}>
+              {new Date(visibleDetail.occurredAt).toLocaleString()}
+            </Text>
+          </View>
+
+          <Text style={styles.title}>{visibleDetail.title}</Text>
+
+          <Text selectable style={styles.body}>{visibleDetail.body}</Text>
+
           {visibleDetail.attachments.map((attachment, index) => (
             <AttachmentPreview
               key={`${visibleDetail.id}-${attachment.name}-${index}`}
@@ -365,39 +544,102 @@ export function EventDetailScreen({
               requestChunk={requestChunk}
             />
           ))}
-          {visibleDetail.conversationId ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("openConversation")}
-              style={styles.button}
-              onPress={() => navigation?.openAgent({ agentId: visibleDetail.conversationId! })}
-            >
-              <Text style={styles.buttonText}>{t("openConversation")}</Text>
-            </Pressable>
-          ) : !confirming && getNotificationTapAction(visibleDetail).kind === "confirm-conversation" ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("startConversation")}
-              disabled={starting}
-              style={styles.button}
-              onPress={() => setConfirming(true)}
-            >
-              <Text style={styles.buttonText}>{starting ? t("startingConversation") : t("startConversation")}</Text>
-            </Pressable>
-          ) : null}
-          {visibleDetail.status !== "failed" ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("markUnread")}
-              disabled={markingUnread}
-              style={styles.secondaryButton}
-              onPress={() => void handleMarkUnread()}
-            >
-              <Text style={{ ...styles.text, textAlign: "center" }}>{t("markUnread")}</Text>
-            </Pressable>
+
+          {canStartAgent ? (
+            <View style={styles.agentSection}>
+              {visibleDetail.conversationId ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("openConversation")}
+                  style={({ pressed }) => [
+                    styles.outlineButton,
+                    pressed && { backgroundColor: theme.colors.surface1 },
+                  ]}
+                  onPress={() => navigation?.openAgent({ agentId: visibleDetail.conversationId! })}
+                >
+                  <Text style={styles.outlineButtonText}>{t("openConversation")}</Text>
+                </Pressable>
+              ) : confirming ? (
+                <View accessibilityRole="alert">
+                  <Text style={{ ...styles.text, fontSize: 16, fontWeight: "700" }}>
+                    {t("confirmConversationTitle")}
+                  </Text>
+                  <Text style={{ ...styles.muted, fontSize: 14, lineHeight: 22, marginTop: 8 }}>
+                    {t("confirmConversationBody")}
+                  </Text>
+                  <View style={styles.actionRow}>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={starting}
+                      style={({ pressed }) => [
+                        styles.outlineButton,
+                        pressed && { backgroundColor: theme.colors.surface1 },
+                        starting && { opacity: 0.5 },
+                      ]}
+                      onPress={() => void confirmStart()}
+                    >
+                      <Text style={styles.outlineButtonText}>
+                        {starting ? t("startingConversation") : t("confirmAndStart")}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={starting}
+                      style={({ pressed }) => [
+                        styles.outlineButton,
+                        pressed && { backgroundColor: theme.colors.surface1 },
+                        starting && { opacity: 0.5 },
+                      ]}
+                      onPress={() => setConfirming(false)}
+                    >
+                      <Text style={{ ...styles.outlineButtonText, color: theme.colors.foregroundMuted }}>
+                        {t("cancel")}
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("startConversation")}
+                  disabled={starting}
+                  style={({ pressed }) => [
+                    styles.outlineButton,
+                    pressed && { backgroundColor: theme.colors.surface1 },
+                    starting && { opacity: 0.5 },
+                  ]}
+                  onPress={() => setConfirming(true)}
+                >
+                  <Text style={styles.outlineButtonText}>
+                    {starting ? t("startingConversation") : t("startConversation")}
+                  </Text>
+                </Pressable>
+              )}
+            </View>
           ) : null}
         </>
       ) : null}
     </ScrollView>
+  );
+}
+
+export function EventDetailScreen({
+  theme,
+  host,
+  layout,
+  params,
+  navigation,
+  openScreen,
+}: PluginScreenProps) {
+  return (
+    <EventDetailView
+      eventId={params.eventId}
+      theme={theme}
+      host={host}
+      layout={layout}
+      navigation={navigation}
+      openScreen={openScreen}
+      embedded={false}
+    />
   );
 }

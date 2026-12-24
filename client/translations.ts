@@ -79,6 +79,9 @@ export const notifyMessages = defineTranslations({
       pdfMobileUnavailable: "PDF preview is unavailable in this mobile client.",
       imageError: "Image preview could not be loaded.",
       imageLoading: "Loading preview…",
+      inboxTitle: "Inbox",
+      backToList: "Back to list",
+      selectNotificationPrompt: "Select a notification to view details",
     },
     "zh-CN": {
       pluginTitle: "Paseo Notify",
@@ -157,6 +160,9 @@ export const notifyMessages = defineTranslations({
       pdfMobileUnavailable: "当前移动端暂不支持预览 PDF。",
       imageError: "无法加载图片预览。",
       imageLoading: "正在加载预览…",
+      inboxTitle: "收件箱",
+      backToList: "返回列表",
+      selectNotificationPrompt: "选择一条通知查看详情",
     },
     ja: {
       pluginTitle: "Paseo Notify",
@@ -235,6 +241,9 @@ export const notifyMessages = defineTranslations({
       pdfMobileUnavailable: "このモバイルクライアントでは PDF プレビューを利用できません。",
       imageError: "画像プレビューを読み込めませんでした。",
       imageLoading: "プレビューを読み込んでいます…",
+      inboxTitle: "受信トレイ",
+      backToList: "一覧に戻る",
+      selectNotificationPrompt: "通知を選択して詳細を表示",
     },
     ko: {
       pluginTitle: "Paseo Notify",
@@ -313,6 +322,9 @@ export const notifyMessages = defineTranslations({
       pdfMobileUnavailable: "이 모바일 클라이언트에서는 PDF 미리보기를 사용할 수 없습니다.",
       imageError: "이미지 미리보기를 불러올 수 없습니다.",
       imageLoading: "미리보기를 불러오는 중…",
+      inboxTitle: "받은 편지함",
+      backToList: "목록으로",
+      selectNotificationPrompt: "세부정보를 보려면 알림을 선택하세요",
     },
     es: {
       pluginTitle: "Paseo Notify",
@@ -391,6 +403,9 @@ export const notifyMessages = defineTranslations({
       pdfMobileUnavailable: "La vista previa de PDF no está disponible en este cliente móvil.",
       imageError: "No se pudo cargar la vista previa de la imagen.",
       imageLoading: "Cargando vista previa…",
+      inboxTitle: "Bandeja de entrada",
+      backToList: "Volver a la lista",
+      selectNotificationPrompt: "Selecciona una notificación para ver los detalles",
     },
     fr: {
       pluginTitle: "Paseo Notify",
@@ -469,6 +484,9 @@ export const notifyMessages = defineTranslations({
       pdfMobileUnavailable: "L’aperçu PDF n’est pas disponible sur ce client mobile.",
       imageError: "Impossible de charger l’aperçu de l’image.",
       imageLoading: "Chargement de l’aperçu…",
+      inboxTitle: "Boîte de réception",
+      backToList: "Retour à la liste",
+      selectNotificationPrompt: "Sélectionnez une notification pour afficher les détails",
     },
     "pt-BR": {
       pluginTitle: "Paseo Notify",
@@ -547,6 +565,9 @@ export const notifyMessages = defineTranslations({
       pdfMobileUnavailable: "A visualização de PDF não está disponível neste cliente móvel.",
       imageError: "Não foi possível carregar a visualização da imagem.",
       imageLoading: "Carregando visualização…",
+      inboxTitle: "Caixa de entrada",
+      backToList: "Voltar à lista",
+      selectNotificationPrompt: "Selecione uma notificação para ver os detalhes",
     },
     ru: {
       pluginTitle: "Paseo Notify",
@@ -625,6 +646,9 @@ export const notifyMessages = defineTranslations({
       pdfMobileUnavailable: "Предпросмотр PDF недоступен в этом мобильном клиенте.",
       imageError: "Не удалось загрузить предпросмотр изображения.",
       imageLoading: "Загрузка предпросмотра…",
+      inboxTitle: "Входящие",
+      backToList: "Назад к списку",
+      selectNotificationPrompt: "Выберите уведомление для просмотра подробностей",
     },
     ar: {
       pluginTitle: "Paseo Notify",
@@ -703,6 +727,9 @@ export const notifyMessages = defineTranslations({
       pdfMobileUnavailable: "معاينة PDF غير متاحة في تطبيق الجوال هذا.",
       imageError: "تعذّر تحميل معاينة الصورة.",
       imageLoading: "جارٍ تحميل المعاينة…",
+      inboxTitle: "صندوق الوارد",
+      backToList: "العودة إلى القائمة",
+      selectNotificationPrompt: "اختر إشعاراً لعرض التفاصيل",
     },
   },
 });

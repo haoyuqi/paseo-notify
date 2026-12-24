@@ -63,7 +63,7 @@ async function openInbox(page) {
   assert.ok((await prompt.innerText()).includes("paseo-notify"));
   await page.getByRole("button", { name: "Allow", exact: true }).click();
   await page.getByText("Paseo Notify", { exact: true }).first().click();
-  await page.getByText("Unread (2)", { exact: true }).waitFor();
+  await page.getByText("Inbox", { exact: true }).waitFor();
   await page.getByText("Build completed", { exact: true }).waitFor();
   await page.getByText("Sensitive content. Open to view.", { exact: true }).waitFor();
   assert.equal(await page.getByText("Synthetic detail only").count(), 0);
@@ -83,16 +83,15 @@ try {
   await openInbox(page);
   const search = page.getByPlaceholder("Search title or body");
   await search.fill("build");
-  await page.getByText("Mark all matches read", { exact: true }).waitFor();
-  assert.equal(await page.getByText("Private report", { exact: true }).count(), 0);
-  await page.getByText("Mark all matches read", { exact: true }).click();
-  await page.getByText("No matching notifications", { exact: true }).waitFor();
-  if (peer) await peer.getByText("Unread (1)", { exact: true }).waitFor();
-  await page.getByText("Clear filters", { exact: true }).click();
+  await page.getByText("Private report", { exact: true }).waitFor({ state: "detached" });
+  await page.getByText("Build completed", { exact: true }).click();
+  await page.getByText("Synthetic summary", { exact: true }).first().waitFor();
+  if (peer) await peer.getByText("Build completed", { exact: true }).waitFor({ state: "detached" });
+  await page.getByText("Clear filters", { exact: true }).first().click();
   await page.getByText("Private report", { exact: true }).click();
   await page.getByText("Synthetic detail only", { exact: true }).waitFor();
   if (peer) await peer.getByText("No unread notifications", { exact: true }).waitFor();
-  console.log("Inbox search, read actions and private detail passed");
+  console.log("Inbox search, read-on-open sync and private detail passed");
 } finally {
   await browser?.close();
   app?.kill();

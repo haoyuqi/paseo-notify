@@ -29,7 +29,9 @@ test("provides complete and consistent UI translations for all 9 Paseo official 
     }
   }
   assert.ok(notifyMessages.message("detailTitle"));
-  assert.ok(notifyMessages.message("unreadWithCount", { count: 3 }));
+  assert.ok(notifyMessages.message("inboxTitle"));
+  assert.ok(notifyMessages.message("backToList"));
+  assert.ok(notifyMessages.message("selectNotificationPrompt"));
 });
 
 test("paseo-plugin.json provides localized descriptions for all non-English Paseo locales", () => {

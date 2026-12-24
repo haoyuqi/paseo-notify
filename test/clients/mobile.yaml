@@ -37,9 +37,13 @@ appId: sh.paseo
     visible: ".*Private report.*Sensitive content.*"
     timeout: 30000
 - assertNotVisible: ".*Synthetic detail only.*"
-- tapOn: "Mark read, Build completed"
+- tapOn: ".*Build completed.*"
 - extendedWaitUntil:
-    notVisible: ".*Build completed.*"
+    visible: "Synthetic summary"
+    timeout: 15000
+- tapOn: ".*Back to list.*"
+- extendedWaitUntil:
+    visible: ".*Private report.*Sensitive content.*"
     timeout: 15000
 - tapOn: ".*Private report.*Sensitive content.*"
 - extendedWaitUntil:

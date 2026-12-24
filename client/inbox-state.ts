@@ -46,6 +46,38 @@ export function mergeInboxPages<T extends { readonly id: string }>(
   return merged;
 }
 
+/**
+ * Merge session-retained read items back into the current Unread list in
+ * `inboxAt` descending (then `id` descending) order.
+ * - If an item is absent from `serverItems`, keep the retained read copy in-place.
+ * - If present in both, prefer the retained read copy when its `inboxVersion` is
+ *   at least as new as the server item (instant read feedback before live refresh),
+ *   while letting a newer server `inboxVersion` (e.g. re-marked unread) win.
+ */
+export function mergeRetainedReadItems<
+  T extends { readonly id: string; readonly inboxAt: string; readonly inboxVersion: number },
+>(serverItems: readonly T[], retainedItems: ReadonlyMap<string, T>): T[] {
+  if (retainedItems.size === 0) return [...serverItems];
+  const merged = serverItems.map((item) => {
+    const retained = retainedItems.get(item.id);
+    return retained && retained.inboxVersion >= item.inboxVersion ? retained : item;
+  });
+  const seen = new Set(serverItems.map((item) => item.id));
+  let added = false;
+  for (const [id, item] of retainedItems) {
+    if (!seen.has(id)) {
+      merged.push(item);
+      added = true;
+    }
+  }
+  if (!added) return merged;
+  return merged.sort((a, b) => {
+    if (a.inboxAt !== b.inboxAt) return a.inboxAt < b.inboxAt ? 1 : -1;
+    if (a.id !== b.id) return a.id < b.id ? 1 : -1;
+    return 0;
+  });
+}
+
 export type DayBucket = "today" | "yesterday" | "earlier";
 
 export function dayBucketKey(isoTimestamp: string, nowMs = Date.now()): DayBucket {

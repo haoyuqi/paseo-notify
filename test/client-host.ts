@@ -6,15 +6,40 @@ export const Pressable = "button";
 export const Text = "span";
 export const TextInput = "input";
 export const ScrollView = "main";
-export const FlatList = "ul";
+export const FlatList = ({
+  data = [],
+  renderItem,
+  keyExtractor,
+}: {
+  data?: unknown[];
+  renderItem?: (info: { item: unknown; index: number }) => ReactNode;
+  keyExtractor?: (item: unknown, index: number) => string;
+}) =>
+  createElement(
+    "ul",
+    null,
+    data.map((item, index) =>
+      createElement(
+        "li",
+        { key: keyExtractor ? keyExtractor(item, index) : String(index) },
+        renderItem?.({ item, index }),
+      ),
+    ),
+  );
+export const Icon = "i";
 export const Image = "img";
 export const DocumentFrame = "iframe";
 export const AppState = undefined;
+export const BackHandler = undefined;
 export const SidebarRow = ({ trailing }: { trailing: ReactNode }) => createElement("aside", null, trailing);
 
 export const handlers = new Map<string, (data: unknown) => Promise<unknown>>();
 export const useRpc = ({ name }: { name: string }) => handlers.get(name);
-export const useHosts = () => [];
+export let currentHosts: Array<{ serverId: string; status: string }> = [];
+export function setHosts(hosts: Array<{ serverId: string; status: string }>) {
+  currentHosts = hosts;
+}
+export const useHosts = () => currentHosts;
 export const useToast = () => ({ error: assertUnexpected, show: assertUnexpected });
 export let publish: (snapshot: unknown) => void;
 export function useSubscription(_contract: unknown, _input: unknown, onUpdate: typeof publish) {
