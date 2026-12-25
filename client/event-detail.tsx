@@ -2,6 +2,7 @@ import { loadNotificationDetail } from "./detail-retry";
 import { PdfAttachmentPreview } from "./pdf-preview-card";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useHosts, useRpc, useTranslation } from "@getpaseo/plugin/client";
+import { Markdown } from "@getpaseo/plugin/client/ui";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, Pressable, ScrollView, Text, View } from "react-native";
@@ -569,7 +570,13 @@ export function EventDetailView({
 
           <Text style={styles.title}>{visibleDetail.title}</Text>
 
-          <Text selectable style={styles.body}>{visibleDetail.body}</Text>
+          {Markdown ? (
+            <View style={{ width: "100%" }}>
+              <Markdown>{visibleDetail.body}</Markdown>
+            </View>
+          ) : (
+            <Text selectable style={styles.body}>{visibleDetail.body}</Text>
+          )}
 
           {visibleDetail.attachments.map((attachment, index) => (
             attachment.mime === "application/pdf" ? (

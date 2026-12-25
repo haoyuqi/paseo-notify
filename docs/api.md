@@ -108,7 +108,7 @@ Unknown keys and duplicate JSON keys are rejected.
 | Field | Type | Required | Constraints & Default |
 | --- | --- | --- | --- |
 | `title` | `string` | Yes | Trimmed, 1–160 chars. Notification title. |
-| `body` | `string` | Yes | Trimmed, 1–32,768 chars. Full event text. |
+| `body` | `string` | Yes | Trimmed, 1–32,768 chars. Full event text. Paseo renders detail bodies as Markdown by default without configuration. Titles, list previews and push summaries retain Markdown markers. Sensitive previews remain redacted. |
 | `eventKey` | `string` | No | Trimmed, 1–128 chars, no control chars. Caller-scoped idempotency key. If omitted, the server generates a one-shot UUID (non-idempotent on retry). |
 | `source` | `string` | No | Trimmed, 1–128 chars, no control chars. Defaults to `defaults.source ?? callerId`; must be in `policy.allowedSources`. |
 | `severity` | `string` | No | `"info"`, `"warning"`, `"error"`, or `"critical"`. Defaults to `defaults.severity ?? "info"`. Bounded by `policy.maxSeverity`. |
