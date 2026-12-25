@@ -1,6 +1,6 @@
 {
   "name": "paseo-notify",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "description": "Send custom notifications to paired Paseo clients.",
   "license": "MIT",
