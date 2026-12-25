@@ -16,6 +16,19 @@ Accepted notifications stay browsable inside Paseo through the **Paseo Notify** 
 - **Silent (Inbox-only) delivery**: Set `"silent": true` in the request payload (or `defaults.silent: true` in `callers/<callerId>.json`) to record an event directly into the unread Inbox without sending an OS push. Silent submissions still consume the normal delivery quota; silent `critical` events require `policy.allowSilentCritical: true`.
 - **Lifecycle and retention**: Inbox read state is separate from the HTTP delivery lifecycle (`status`, `acceptedAt`, `openedAt`). Reading a notification does not extend its retention period (`retentionDays`, 30 days by default).
 
+### Markdown in notification bodies
+
+Use Markdown directly in `body` without adding fields or changing caller settings. The detail view renders both new and existing notifications by default.
+
+```json
+{
+  "title": "Build complete",
+  "body": "**Tests passed**\n\n- Branch: `main`\n- Duration: 36 seconds"
+}
+```
+
+Titles stay as written. Inbox previews and push summaries for non-sensitive notifications retain markers such as asterisks and backticks. To preserve indentation and literal symbols in logs, wrap them in a code block using triple backticks.
+
 ## Attachments & PDF Previews
 
 Attachments are disabled for every caller by default. To let a caller attach PNG, JPEG, or PDF files (up to 2 files per notification, 4 MiB max each):
