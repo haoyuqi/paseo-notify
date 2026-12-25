@@ -360,6 +360,18 @@ export async function startRuntime(
     opened(id: string, expectedInboxVersion?: number) {
       const before = store.getById(id);
       if (!before) return undefined;
+      const versionMatches = expectedInboxVersion !== undefined
+        ? before.inboxVersion === expectedInboxVersion
+        : before.inboxVersion === 0;
+      const willClearUnread = before.unread && versionMatches;
+      if (
+        before.status === "opened" &&
+        before.openedAt !== null &&
+        before.inboxAt !== null &&
+        !willClearUnread
+      ) {
+        return before;
+      }
       const after = store.markOpened(before.ownerId, id, expectedInboxVersion);
       if (after && (before.status !== after.status || before.unread !== after.unread)) {
         inbox.notifyChanged();
@@ -444,26 +456,28 @@ export async function startRuntime(
       }
     },
     attachment(id: string, index: number, offset: number, maximum: number) {
-      const file = store.getById(id)?.attachments[index];
+      const file = store.getAttachmentsById(id)?.[index];
       // Raw PDF bytes stay on the daemon host; clients preview PDFs exclusively via rendered PNGs.
       if (!file || file.mime === "application/pdf" || offset > file.size) return undefined;
-      const chunk = Buffer.alloc(Math.min(maximum, file.size - offset));
+      const length = Math.min(maximum, file.size - offset);
+      if (length === 0) return { base64: "", done: true };
+      const chunk = Buffer.allocUnsafe(length);
       const fd = openSync(join(attachmentDirectory, file.sha256), "r");
       try {
-        const count = readSync(fd, chunk, 0, chunk.length, offset);
+        const count = readSync(fd, chunk, 0, length, offset);
         return { base64: chunk.subarray(0, count).toString("base64"), done: offset + count === file.size };
       } finally {
         closeSync(fd);
       }
     },
     async pdfInfo(id: string, index: number) {
-      const file = store.getById(id)?.attachments[index];
+      const file = store.getAttachmentsById(id)?.[index];
       if (!file || file.mime !== "application/pdf") return undefined;
       const filePath = join(attachmentDirectory, file.sha256);
       return pdfRenderer.info(file.sha256, () => readFileSync(filePath));
     },
     async pdfPage(id: string, index: number, page: number, width: number) {
-      const file = store.getById(id)?.attachments[index];
+      const file = store.getAttachmentsById(id)?.[index];
       if (!file || file.mime !== "application/pdf") return undefined;
       const filePath = join(attachmentDirectory, file.sha256);
       return pdfRenderer.renderPage(file.sha256, () => readFileSync(filePath), page, width);

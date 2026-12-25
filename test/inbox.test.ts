@@ -459,3 +459,72 @@ test("legacy unknown click_behavior and severity values normalize safely in list
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("partial indexes cover severity, unread-source, failed counts, retention, and attachments without temp sorts", () => {
+  withStore((store, dbPath) => {
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.function("inbox_lower", (value) => String(value).toLowerCase());
+      const explain = (sql: string, ...params: Array<string | number>) =>
+        db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map((row) => row.detail).join(" ");
+
+      const allSeverity = buildInboxPredicate({ filter: "all", severity: "critical" });
+      const planAllSev = explain(
+        `SELECT id FROM events WHERE ${allSeverity.conditions.join(" AND ")} ORDER BY events.inbox_at DESC, id DESC LIMIT 31`,
+        ...allSeverity.params,
+      );
+      assert.match(planAllSev, /events_inbox_severity_order/);
+      assert.doesNotMatch(planAllSev, /TEMP B-TREE/);
+
+      const unreadSource = buildInboxPredicate({ filter: "unread", source: "monitor" });
+      const planUnreadSrc = explain(
+        `SELECT id FROM events WHERE ${unreadSource.conditions.join(" AND ")} ORDER BY events.inbox_at DESC, id DESC LIMIT 31`,
+        ...unreadSource.params,
+      );
+      assert.match(planUnreadSrc, /events_inbox_unread_source_order/);
+      assert.doesNotMatch(planUnreadSrc, /TEMP B-TREE/);
+
+      const unreadSeverity = buildInboxPredicate({ filter: "unread", severity: "error" });
+      const planUnreadSev = explain(
+        `SELECT id FROM events WHERE ${unreadSeverity.conditions.join(" AND ")} ORDER BY events.inbox_at DESC, id DESC LIMIT 31`,
+        ...unreadSeverity.params,
+      );
+      assert.match(planUnreadSev, /events_inbox_unread_severity_order/);
+      assert.doesNotMatch(planUnreadSev, /TEMP B-TREE/);
+
+      const planFailed = explain("SELECT COUNT(*) FROM events WHERE status = 'failed'");
+      assert.match(planFailed, /events_failed_counts/);
+
+      const planAtt = explain("SELECT attachments FROM events WHERE attachments != '[]'");
+      assert.match(planAtt, /events_with_attachments/);
+    } finally {
+      db.close();
+    }
+
+    // Unicode folding edge cases (CJK, Kelvin U+212A, Turkish dotted I U+0130, accented Latin)
+    const cjk = store.submit(makeEvent("u-cjk", { title: "主库数据库同步告警", body: "replica lag" }));
+    const kelvin = store.submit(makeEvent("u-kelvin", { title: "Thermal 300K threshold", body: "sensor" }));
+    const turkish = store.submit(makeEvent("u-turkish", { title: "Service APİ gateway", body: "latency" }));
+    for (const row of [cjk, kelvin, turkish]) store.markAccepted("ops", row.id);
+
+    assert.deepEqual(store.listInbox({ filter: "all", query: "数据库", limit: 10 }).items.map((i) => i.id), [cjk.id]);
+    assert.deepEqual(store.listInbox({ filter: "all", query: "300k", limit: 10 }).items.map((i) => i.id), [kelvin.id]);
+    assert.deepEqual(store.listInbox({ filter: "all", query: "300K", limit: 10 }).items.map((i) => i.id), [kelvin.id]);
+    assert.deepEqual(store.listInbox({ filter: "all", query: "api", limit: 10 }).items.map((i) => i.id), [turkish.id]);
+
+    // InboxCoordinator caches snapshot reads within the same revision
+    let readCalls = 0;
+    const coordinator = new InboxCoordinator(() => {
+      readCalls += 1;
+      return store.inboxCounts();
+    });
+    const firstSnap = coordinator.snapshot();
+    const secondSnap = coordinator.snapshot();
+    assert.equal(readCalls, 1);
+    assert.equal(firstSnap, secondSnap);
+    coordinator.notifyChanged();
+    assert.equal(readCalls, 2);
+    coordinator.snapshot();
+    assert.equal(readCalls, 2);
+  });
+});

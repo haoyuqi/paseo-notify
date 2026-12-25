@@ -57,20 +57,35 @@ export function mergeInboxPages<T extends { readonly id: string }>(
 export function mergeRetainedReadItems<
   T extends { readonly id: string; readonly inboxAt: string; readonly inboxVersion: number },
 >(serverItems: readonly T[], retainedItems: ReadonlyMap<string, T>): T[] {
-  if (retainedItems.size === 0) return [...serverItems];
-  const merged = serverItems.map((item) => {
+  if (retainedItems.size === 0) return serverItems as T[];
+  let matchedCount = 0;
+  let replaced = false;
+  const merged = new Array<T>(serverItems.length);
+  for (let i = 0; i < serverItems.length; i += 1) {
+    const item = serverItems[i]!;
     const retained = retainedItems.get(item.id);
-    return retained && retained.inboxVersion >= item.inboxVersion ? retained : item;
-  });
-  const seen = new Set(serverItems.map((item) => item.id));
-  let added = false;
+    if (retained !== undefined) {
+      matchedCount += 1;
+      if (retained.inboxVersion >= item.inboxVersion) {
+        merged[i] = retained;
+        replaced = true;
+        continue;
+      }
+    }
+    merged[i] = item;
+  }
+  if (matchedCount === retainedItems.size) {
+    return replaced ? merged : (serverItems as T[]);
+  }
+  const seen = new Set<string>();
+  for (let i = 0; i < serverItems.length; i += 1) {
+    seen.add(serverItems[i]!.id);
+  }
   for (const [id, item] of retainedItems) {
     if (!seen.has(id)) {
       merged.push(item);
-      added = true;
     }
   }
-  if (!added) return merged;
   return merged.sort((a, b) => {
     if (a.inboxAt !== b.inboxAt) return a.inboxAt < b.inboxAt ? 1 : -1;
     if (a.id !== b.id) return a.id < b.id ? 1 : -1;
@@ -80,15 +95,47 @@ export function mergeRetainedReadItems<
 
 export type DayBucket = "today" | "yesterday" | "earlier";
 
-export function dayBucketKey(isoTimestamp: string, nowMs = Date.now()): DayBucket {
-  const ts = Date.parse(isoTimestamp);
-  if (!Number.isFinite(ts)) return "earlier";
+const parsedTimestamps = new Map<string, number>();
+const MAX_PARSED_TIMESTAMPS = 2_048;
+
+export function parseTimestampMs(isoTimestamp: string): number {
+  const cached = parsedTimestamps.get(isoTimestamp);
+  if (cached !== undefined) return cached;
+  const parsed = Date.parse(isoTimestamp);
+  if (parsedTimestamps.size >= MAX_PARSED_TIMESTAMPS) {
+    parsedTimestamps.clear();
+  }
+  parsedTimestamps.set(isoTimestamp, parsed);
+  return parsed;
+}
+
+let cachedDayNowMs = Number.NaN;
+let cachedStartOfToday = 0;
+let cachedStartOfYesterday = 0;
+
+function dayBoundaries(nowMs: number): { startOfToday: number; yesterday: number } {
+  if (nowMs === cachedDayNowMs) {
+    return { startOfToday: cachedStartOfToday, yesterday: cachedStartOfYesterday };
+  }
   const now = new Date(nowMs);
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+  cachedDayNowMs = nowMs;
+  cachedStartOfToday = startOfToday;
+  cachedStartOfYesterday = yesterday;
+  return { startOfToday, yesterday };
+}
+
+export function dayBucketFromEpochMs(ts: number, nowMs = Date.now()): DayBucket {
+  if (!Number.isFinite(ts)) return "earlier";
+  const { startOfToday, yesterday } = dayBoundaries(nowMs);
   if (ts >= startOfToday) return "today";
   if (ts >= yesterday) return "yesterday";
   return "earlier";
+}
+
+export function dayBucketKey(isoTimestamp: string, nowMs = Date.now()): DayBucket {
+  return dayBucketFromEpochMs(parseTimestampMs(isoTimestamp), nowMs);
 }
 
 export type RelativeTimeParts =
@@ -97,8 +144,7 @@ export type RelativeTimeParts =
   | { readonly kind: "hours"; readonly count: number }
   | { readonly kind: "days"; readonly count: number };
 
-export function relativeTimeParts(isoTimestamp: string, nowMs = Date.now()): RelativeTimeParts {
-  const ts = Date.parse(isoTimestamp);
+export function relativeTimePartsFromEpochMs(ts: number, nowMs = Date.now()): RelativeTimeParts {
   if (!Number.isFinite(ts)) return { kind: "justNow" };
   const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
   if (diffSec < 60) return { kind: "justNow" };
@@ -107,4 +153,8 @@ export function relativeTimeParts(isoTimestamp: string, nowMs = Date.now()): Rel
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return { kind: "hours", count: hours };
   return { kind: "days", count: Math.floor(hours / 24) };
+}
+
+export function relativeTimeParts(isoTimestamp: string, nowMs = Date.now()): RelativeTimeParts {
+  return relativeTimePartsFromEpochMs(parseTimestampMs(isoTimestamp), nowMs);
 }

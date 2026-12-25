@@ -895,4 +895,38 @@ test("inline attachments render images directly and render unified multi-page PD
   assert.equal(webPdfImg.props.source.uri, "data:image/png;base64,UEFHRTA=");
   // Single-page PDF hides Previous/Next pagination controls.
   assert.equal(webTree.root.findAllByProps({ testID: "pdf-next-0" }).length, 0);
+
+  // Multi-chunk 48 KiB attachments stream concurrently and reassemble in exact byte order.
+  const fullChunkBytes = 48 * 1024;
+  const part0 = Buffer.alloc(fullChunkBytes, 0x41);
+  const part1 = Buffer.alloc(fullChunkBytes, 0x42);
+  const part2 = Buffer.from("tail-bytes");
+  const fullPayload = Buffer.concat([part0, part1, part2]);
+  handlers.set("event.detail-v2", async () => ({
+    ok: true,
+    event: {
+      ...event,
+      body: "Large attachment body",
+      occurredAt: event.inboxAt,
+      tags: [],
+      status: "opened",
+      unread: false,
+      attachments: [{ name: "large.png", mime: "image/png", size: fullPayload.length }],
+    },
+  }));
+  handlers.set("event.attachment-chunk", async (input: unknown) => {
+    const { offset } = input as { offset: number };
+    if (offset === fullChunkBytes) {
+      // Delay middle chunk so out-of-order completion exercises slot reassembly.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const slice = fullPayload.subarray(offset, Math.min(fullPayload.length, offset + fullChunkBytes));
+    return { base64: slice.toString("base64"), done: offset + slice.length >= fullPayload.length };
+  });
+  const largeTree = await render(t, createElement(EventDetailScreen, screenProps({ platform: "web" })));
+  await t.waitFor(() => assert.equal(largeTree.root.findAllByType("img").length, 1), { timeout: 2000 });
+  assert.equal(
+    largeTree.root.findByType("img").props.source.uri,
+    `data:image/png;base64,${fullPayload.toString("base64")}`,
+  );
 });
