@@ -930,3 +930,24 @@ test("inline attachments render images directly and render unified multi-page PD
     `data:image/png;base64,${fullPayload.toString("base64")}`,
   );
 });
+
+test("EventDetailScreen passes the full body to Markdown without caller configuration", async (t) => {
+  const mdBody = "# Heading\n**Alert**\n- `check` failed";
+  handlers.set("event.detail-v2", async () => ({
+    ok: true,
+    event: {
+      ...event,
+      body: mdBody,
+      occurredAt: event.inboxAt,
+      tags: [],
+      status: "opened",
+      unread: false,
+      attachments: [],
+    },
+  }));
+  const mdTree = await render(t, createElement(EventDetailScreen, screenProps()));
+  const markdownNodes = mdTree.root.findAllByType("article");
+  assert.equal(markdownNodes.length, 1);
+  assert.equal(markdownNodes[0]?.props["data-markdown"], "true");
+  assert.equal(markdownNodes[0]?.children.join(""), mdBody);
+});

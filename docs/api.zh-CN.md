@@ -108,7 +108,7 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 | 字段 | 类型 | 必填 | 约束与默认值 |
 | --- | --- | --- | --- |
 | `title` | `string` | 是 | 去首尾空白后 1–160 字符。 |
-| `body` | `string` | 是 | 去首尾空白后 1–32,768 字符。 |
+| `body` | `string` | 是 | 去首尾空白后 1–32,768 字符。 详情页默认使用 Paseo 渲染 Markdown，无需配置。标题、列表预览和推送摘要不会主动去除 Markdown 标记，敏感通知仍隐藏摘要内容。 |
 | `eventKey` | `string` | 否 | 去首尾空白后 1–128 字符，无控制字符。调用方级幂等键；省略时由服务端自动生成一次性 UUID（重试不幂等）。 |
 | `source` | `string` | 否 | 去首尾空白后 1–128 字符，无控制字符。默认取 `defaults.source ?? callerId`，须位于 `policy.allowedSources`。 |
 | `severity` | `string` | 否 | `info` / `warning` / `error` / `critical`，默认 `defaults.severity ?? "info"`，受 `policy.maxSeverity` 限制。 |
