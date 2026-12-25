@@ -2,7 +2,7 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useHosts, useRpc, useSubscription, useTranslation } from "@getpaseo/plugin/client";
 import { FlatList, Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import type { RpcOutput } from "@getpaseo/plugin";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AppState,
   BackHandler,
@@ -20,11 +20,12 @@ import {
   inboxUpdatesSubscription,
 } from "../shared/rpc";
 import {
-  dayBucketKey,
+  dayBucketFromEpochMs,
   mergeInboxPages,
   mergeRetainedReadItems,
+  parseTimestampMs,
   reconcileInboxSnapshot,
-  relativeTimeParts,
+  relativeTimePartsFromEpochMs,
   type DayBucket,
 } from "./inbox-state";
 import { refreshInboxPages, sameRevision } from "./inbox-pages";
@@ -310,18 +311,23 @@ function HostInbox({
     }
   }
 
-  function handleOpenItem(item: InboxItem) {
-    if (readFilter === "unread") {
+  const handleOpenItem = useCallback((item: InboxItem) => {
+    if (readFilterRef.current === "unread") {
       openedCandidatesRef.current.set(item.id, item);
     }
     setSelectedId(item.id);
     setSelectionRev((rev) => rev + 1);
     setSelectionSession(filterSessionRef.current);
-  }
+  }, []);
 
-  function handleCloseNarrowDetail() {
+  const handleCloseNarrowDetail = useCallback(() => {
     setSelectedId(null);
-  }
+  }, []);
+
+  const handleEventRead = useCallback(
+    (id: string, version: number) => retainOpenedItem(id, version, selectionSession),
+    [retainOpenedItem, selectionSession],
+  );
 
   function handleListScroll(event: NativeSyntheticEvent<NativeScrollEvent>) {
     const y = event?.nativeEvent?.contentOffset?.y;
@@ -355,17 +361,30 @@ function HostInbox({
     }
   }
 
+  const severityLabels = useMemo(
+    () => ({
+      all: t("sevAll"),
+      critical: t(severityKeys.critical),
+      error: t(severityKeys.error),
+      warning: t(severityKeys.warning),
+      info: t(severityKeys.info),
+    }),
+    [t],
+  );
+
   function severityLabel(sev: SeverityFilter): string {
-    return sev === "all" ? t("sevAll") : t(severityKeys[sev]);
+    return severityLabels[sev];
   }
 
-  function formatRelative(iso: string): string {
-    const parts = relativeTimeParts(iso, now);
-    if (parts.kind === "justNow") return t("justNow");
-    if (parts.kind === "minutes") return t("minutesAgo", { count: parts.count });
-    if (parts.kind === "hours") return t("hoursAgo", { count: parts.count });
-    return t("daysAgo", { count: parts.count });
-  }
+  const rowStrings = useMemo(
+    () => ({
+      unread: t("unread"),
+      sensitivePreview: t("sensitivePreview"),
+      attachmentOne: t("attachmentOne"),
+      conversationLinked: t("conversationLinked"),
+    }),
+    [t],
+  );
 
   function bucketLabel(bucket: DayBucket): string {
     if (bucket === "today") return t("today");
@@ -379,18 +398,40 @@ function HostInbox({
   );
 
   const grouped = useMemo(() => {
-    const out: Array<{ bucket: DayBucket; items: InboxItem[] }> = [];
+    const out: Array<{
+      bucket: DayBucket;
+      entries: Array<{ item: InboxItem; relativeTime: string; attachmentA11y: string | undefined }>;
+    }> = [];
     for (const item of displayItems) {
-      const bucket = dayBucketKey(item.inboxAt, now);
+      const ts = parseTimestampMs(item.inboxAt);
+      const bucket = dayBucketFromEpochMs(ts, now);
+      const parts = relativeTimePartsFromEpochMs(ts, now);
+      const relativeTime =
+        parts.kind === "justNow"
+          ? t("justNow")
+          : parts.kind === "minutes"
+            ? t("minutesAgo", { count: parts.count })
+            : parts.kind === "hours"
+              ? t("hoursAgo", { count: parts.count })
+              : t("daysAgo", { count: parts.count });
+      const attachmentA11y =
+        item.attachmentCount === 1
+          ? rowStrings.attachmentOne
+          : item.attachmentCount > 1
+            ? t("attachmentsMany", { count: item.attachmentCount })
+            : undefined;
+      const entry = { item, relativeTime, attachmentA11y };
       const last = out.at(-1);
       if (last && last.bucket === bucket) {
-        last.items.push(item);
+        last.entries.push(entry);
       } else {
-        out.push({ bucket, items: [item] });
+        out.push({ bucket, entries: [entry] });
       }
     }
     return out;
-  }, [displayItems, now]);
+  }, [displayItems, now, t, rowStrings.attachmentOne]);
+
+  const scrollFilterKey = useMemo(() => JSON.stringify([host.id, filters]), [host.id, filters]);
 
   const padH = isWide ? 24 : 16;
 
@@ -619,7 +660,7 @@ function HostInbox({
           isWide={false}
           reloadKey={selectionRev}
           onBack={handleCloseNarrowDetail}
-          onEventRead={(id, version) => retainOpenedItem(id, version, selectionSession)}
+          onEventRead={handleEventRead}
         />
       ) : (
         <>
@@ -787,7 +828,7 @@ function HostInbox({
 
           <ScrollView
             ref={scrollViewRef}
-            key={JSON.stringify([host.id, filters])}
+            key={scrollFilterKey}
             style={{ flex: 1 }}
             onScroll={handleListScroll}
             scrollEventThrottle={16}
@@ -864,74 +905,23 @@ function HostInbox({
                     <View style={styles.groupHeader}>
                       <Text style={styles.groupHeaderText}>{bucketLabel(group.bucket)}</Text>
                     </View>
-                    {group.items.map((item) => {
-                      const preview = item.sensitive ? t("sensitivePreview") : item.bodyPreview;
-                      const selected = isWide && selectedId === item.id;
-                      const attachmentA11y =
-                        item.attachmentCount === 1
-                          ? t("attachmentOne")
-                          : item.attachmentCount > 1
-                            ? t("attachmentsMany", { count: item.attachmentCount })
-                            : undefined;
-                      const a11yLabel = [
-                        item.unread && t("unread"),
-                        item.title,
-                        item.source,
-                        severityLabel(item.severity),
-                        attachmentA11y,
-                        item.conversationId && t("conversationLinked"),
-                        formatRelative(item.inboxAt),
-                        preview,
-                      ]
-                        .filter(Boolean)
-                        .join(", ");
-
-                      const metaLine = `${item.source} · ${severityLabel(item.severity)}`;
-
-                      return (
-                        <Pressable
-                          key={item.id}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected }}
-                          accessibilityLabel={a11yLabel}
-                          style={({ pressed }) => styles.row(selected, pressed)}
-                          onPress={() => handleOpenItem(item)}
-                        >
-                          <View style={styles.dotColumn}>
-                            {item.unread ? <View style={styles.unreadDot} /> : null}
-                          </View>
-
-                          <View style={{ flex: 1, minWidth: 0 }}>
-                            <Text numberOfLines={2} style={styles.title(item.unread)}>
-                              {item.title}
-                            </Text>
-                            {preview ? (
-                              <Text numberOfLines={isWide ? 1 : 2} style={styles.preview}>
-                                {preview}
-                              </Text>
-                            ) : null}
-                            <View style={{ ...styles.metaRow, marginTop: 6 }}>
-                              <Text numberOfLines={1} style={{ ...styles.metaText, flexShrink: 1 }}>
-                                {metaLine}
-                              </Text>
-                              {item.attachmentCount > 0 ? (
-                                <Icon
-                                  name="Paperclip"
-                                  size={13}
-                                  color={theme.colors.foregroundMuted}
-                                />
-                              ) : null}
-                            </View>
-                          </View>
-
-                          <View style={{ marginLeft: 12, paddingTop: 2, alignSelf: "flex-start" }}>
-                            <Text accessible={false} style={styles.timeText}>
-                              {formatRelative(item.inboxAt)}
-                            </Text>
-                          </View>
-                        </Pressable>
-                      );
-                    })}
+                    {group.entries.map(({ item, relativeTime, attachmentA11y }) => (
+                      <InboxRow
+                        key={item.id}
+                        item={item}
+                        selected={isWide && selectedId === item.id}
+                        isWide={isWide}
+                        relativeTime={relativeTime}
+                        severityText={severityLabels[item.severity]}
+                        unreadLabel={rowStrings.unread}
+                        sensitivePreviewText={rowStrings.sensitivePreview}
+                        attachmentA11y={attachmentA11y}
+                        conversationLinkedText={rowStrings.conversationLinked}
+                        foregroundMuted={theme.colors.foregroundMuted}
+                        styles={styles}
+                        onOpen={handleOpenItem}
+                      />
+                    ))}
                   </Fragment>
                 ))}
                 {nextCursor ? (
@@ -965,7 +955,7 @@ function HostInbox({
               embedded={true}
               isWide={isWide}
               reloadKey={selectionRev}
-              onEventRead={(id, version) => retainOpenedItem(id, version, selectionSession)}
+              onEventRead={handleEventRead}
             />
           </View>
         ) : null}
@@ -975,3 +965,103 @@ function HostInbox({
     </View>
   );
 }
+
+interface InboxRowStyles {
+  readonly row: (selected: boolean, pressed: boolean) => object;
+  readonly dotColumn: object;
+  readonly unreadDot: object;
+  readonly title: (unread: boolean) => object;
+  readonly preview: object;
+  readonly metaRow: object;
+  readonly metaText: object;
+  readonly timeText: object;
+}
+
+interface InboxRowProps {
+  readonly item: InboxItem;
+  readonly selected: boolean;
+  readonly isWide: boolean;
+  readonly relativeTime: string;
+  readonly severityText: string;
+  readonly unreadLabel: string;
+  readonly sensitivePreviewText: string;
+  readonly attachmentA11y: string | undefined;
+  readonly conversationLinkedText: string;
+  readonly foregroundMuted: PluginScreenProps["theme"]["colors"]["foregroundMuted"];
+  readonly styles: InboxRowStyles;
+  readonly onOpen: (item: InboxItem) => void;
+}
+
+const InboxRow = memo(function InboxRow({
+  item,
+  selected,
+  isWide,
+  relativeTime,
+  severityText,
+  unreadLabel,
+  sensitivePreviewText,
+  attachmentA11y,
+  conversationLinkedText,
+  foregroundMuted,
+  styles,
+  onOpen,
+}: InboxRowProps) {
+  const preview = item.sensitive ? sensitivePreviewText : item.bodyPreview;
+  const a11yLabel = [
+    item.unread && unreadLabel,
+    item.title,
+    item.source,
+    severityText,
+    attachmentA11y,
+    item.conversationId && conversationLinkedText,
+    relativeTime,
+    preview,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+  const metaLine = `${item.source} · ${severityText}`;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected }}
+      accessibilityLabel={a11yLabel}
+      style={({ pressed }) => styles.row(selected, pressed)}
+      onPress={() => onOpen(item)}
+    >
+      <View style={styles.dotColumn}>
+        {item.unread ? <View style={styles.unreadDot} /> : null}
+      </View>
+
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text numberOfLines={2} style={styles.title(item.unread)}>
+          {item.title}
+        </Text>
+        {preview ? (
+          <Text numberOfLines={isWide ? 1 : 2} style={styles.preview}>
+            {preview}
+          </Text>
+        ) : null}
+        <View style={{ ...styles.metaRow, marginTop: 6 }}>
+          <Text numberOfLines={1} style={{ ...styles.metaText, flexShrink: 1 }}>
+            {metaLine}
+          </Text>
+          {item.attachmentCount > 0 ? (
+            <Icon
+              name="Paperclip"
+              size={13}
+              color={foregroundMuted}
+            />
+          ) : null}
+        </View>
+      </View>
+
+      <View style={{ marginLeft: 12, paddingTop: 2, alignSelf: "flex-start" }}>
+        <Text accessible={false} style={styles.timeText}>
+          {relativeTime}
+        </Text>
+      </View>
+    </Pressable>
+  );
+});

@@ -48,18 +48,37 @@ const eventColumns = `
 `;
 
 const inboxIndexesSql = `
+  DROP INDEX IF EXISTS events_inbox_unread_severity;
   CREATE INDEX IF NOT EXISTS events_inbox_order
     ON events (inbox_at DESC, id DESC)
     WHERE status IN ('accepted', 'opened');
   CREATE INDEX IF NOT EXISTS events_inbox_source_order
     ON events (source, inbox_at DESC, id DESC)
     WHERE status IN ('accepted', 'opened');
+  CREATE INDEX IF NOT EXISTS events_inbox_severity_order
+    ON events (severity, inbox_at DESC, id DESC)
+    WHERE status IN ('accepted', 'opened');
   CREATE INDEX IF NOT EXISTS events_inbox_unread_order
     ON events (inbox_at DESC, id DESC)
     WHERE status IN ('accepted', 'opened') AND inbox_unread = 1;
-  CREATE INDEX IF NOT EXISTS events_inbox_unread_severity
-    ON events (severity)
+  CREATE INDEX IF NOT EXISTS events_inbox_unread_source_order
+    ON events (source, inbox_at DESC, id DESC)
     WHERE status IN ('accepted', 'opened') AND inbox_unread = 1;
+  CREATE INDEX IF NOT EXISTS events_inbox_unread_severity_order
+    ON events (severity, inbox_at DESC, id DESC)
+    WHERE status IN ('accepted', 'opened') AND inbox_unread = 1;
+  CREATE INDEX IF NOT EXISTS events_failed_counts
+    ON events (explicit_event_key, owner_id, created_at)
+    WHERE status = 'failed';
+  CREATE INDEX IF NOT EXISTS events_accepted_at
+    ON events (accepted_at)
+    WHERE accepted_at IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS events_oneshot_opened_at
+    ON events (opened_at)
+    WHERE explicit_event_key = 0 AND accepted_at IS NULL AND status = 'opened';
+  CREATE INDEX IF NOT EXISTS events_with_attachments
+    ON events (id)
+    WHERE attachments != '[]';
 `;
 
 export interface AttachmentMetadata {
@@ -146,6 +165,22 @@ export interface InboxFilters {
   query?: string;
 }
 
+const CASED_TARGET_CHAR = /[\p{Lowercase}\u0307]/u;
+const NON_ASCII_CASED_TARGET_CHAR = new RegExp(
+  '[\\u0080-\\u{10ffff}]',
+  'u',
+);
+
+function hasNonAsciiCasedTarget(needle: string): boolean {
+  if (!NON_ASCII_CASED_TARGET_CHAR.test(needle)) return false;
+  for (const ch of needle) {
+    if (ch.charCodeAt(0) >= 0x80 && CASED_TARGET_CHAR.test(ch)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Shared by list and read actions. Pagination deliberately stays outside this predicate. */
 export function buildInboxPredicate(filters: InboxFilters) {
   const conditions = ["status IN ('accepted', 'opened')"];
@@ -160,9 +195,33 @@ export function buildInboxPredicate(filters: InboxFilters) {
     params.push(filters.source);
   }
   if (filters.query !== undefined) {
-    const pattern = '%' + filters.query.toLowerCase().replace(/[!%_]/g, '!$&') + '%';
-    conditions.push("(inbox_lower(title) LIKE ? ESCAPE '!' OR inbox_lower(body) LIKE ? ESCAPE '!')");
-    params.push(pattern, pattern);
+    const needle = filters.query.toLowerCase();
+    if (needle.length > 0) {
+      const pattern = '%' + needle.replace(/[!%_]/g, '!$&') + '%';
+      if (!hasNonAsciiCasedTarget(needle)) {
+        // ASCII & caseless scripts (e.g. CJK, digits, symbols): SQLite LIKE folds ASCII A-Z/a-z
+        // and matches UTF-8 literals in a single zero-allocation C pass.
+        // Only U+212A ('K' -> 'k') and U+0130 ('İ' -> 'i\u0307') in all of Unicode fold from non-ASCII into ASCII.
+        if (!needle.includes('k') && !needle.endsWith('i')) {
+          conditions.push("(title LIKE ? ESCAPE '!' OR body LIKE ? ESCAPE '!')");
+          params.push(pattern, pattern);
+        } else {
+          conditions.push(
+            "(title LIKE ? ESCAPE '!' OR body LIKE ? ESCAPE '!'"
+            + " OR ((instr(title, 'K') > 0 OR instr(title, 'İ') > 0) AND inbox_lower(title) LIKE ? ESCAPE '!')"
+            + " OR ((instr(body, 'K') > 0 OR instr(body, 'İ') > 0) AND inbox_lower(body) LIKE ? ESCAPE '!'))",
+          );
+          params.push(pattern, pattern, pattern, pattern);
+        }
+      } else {
+        // Non-ASCII bicameral query (e.g. accented Latin, Cyrillic, Greek): skip pure-ASCII columns in C.
+        conditions.push(
+          "((octet_length(title) != length(title) AND inbox_lower(title) LIKE ? ESCAPE '!')"
+          + " OR (octet_length(body) != length(body) AND inbox_lower(body) LIKE ? ESCAPE '!'))",
+        );
+        params.push(pattern, pattern);
+      }
+    }
   }
   return { conditions, params };
 }
@@ -206,9 +265,31 @@ function parseStoredTags(raw: unknown): string[] {
   }
 }
 
+type PreparedStatement = ReturnType<DatabaseSync['prepare']>;
+const MAX_CACHED_DYNAMIC_STATEMENTS = 64;
+
 /** Durable, caller-scoped storage for submitted events and their lifecycle. */
 export class EventStore {
   private readonly database: DatabaseSync;
+  private readonly dynamicStatements = new Map<string, PreparedStatement>();
+  private readonly insertEventStmt!: PreparedStatement;
+  private readonly getByOwnerAndIdStmt!: PreparedStatement;
+  private readonly getByOwnerAndKeyStmt!: PreparedStatement;
+  private readonly getByIdStmt!: PreparedStatement;
+  private readonly getAttachmentsByIdStmt!: PreparedStatement;
+  private readonly distinctSourcesStmt!: PreparedStatement;
+  private readonly inboxCountsStmt!: PreparedStatement;
+  private readonly setUnreadStmt!: PreparedStatement;
+  private readonly countFailedEventsStmt!: PreparedStatement;
+  private readonly deleteUnacceptedOneShotStmt!: PreparedStatement;
+  private readonly purgeFailedOneShotStmt!: PreparedStatement;
+  private readonly purgeExpiredStmt!: PreparedStatement;
+  private readonly attachmentHashesStmt!: PreparedStatement;
+  private readonly upgradeSensitiveStmt!: PreparedStatement;
+  private readonly markAcceptedStmt!: PreparedStatement;
+  private readonly markOpenedVersionedStmt!: PreparedStatement;
+  private readonly markOpenedInitialStmt!: PreparedStatement;
+  private readonly associateConversationStmt!: PreparedStatement;
 
   constructor(dbPath: string) {
     this.database = new DatabaseSync(dbPath);
@@ -222,10 +303,128 @@ export class EventStore {
         CREATE INDEX IF NOT EXISTS events_owner_id_id ON events (owner_id, id);
       `);
       this.migrateSchema();
+
+      this.insertEventStmt = this.database.prepare(`
+        INSERT INTO events (
+          id, owner_id, idempotency_key, source, title, body, severity,
+          occurred_at, status, created_at, sensitive, silent, tags, click_behavior, attachments,
+          conversation_options, resolved_conversation_target, conversation_prompt, explicit_event_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (owner_id, idempotency_key) DO NOTHING
+        RETURNING *
+      `);
+      this.getByOwnerAndIdStmt = this.database.prepare(
+        'SELECT * FROM events WHERE owner_id = ? AND id = ?',
+      );
+      this.getByOwnerAndKeyStmt = this.database.prepare(
+        'SELECT * FROM events WHERE owner_id = ? AND idempotency_key = ?',
+      );
+      this.getByIdStmt = this.database.prepare('SELECT * FROM events WHERE id = ?');
+      this.getAttachmentsByIdStmt = this.database.prepare(
+        'SELECT attachments FROM events WHERE id = ?',
+      );
+      this.distinctSourcesStmt = this.database.prepare(`
+        WITH RECURSIVE distinct_sources(source) AS (
+          SELECT MIN(source) FROM events WHERE status IN ('accepted', 'opened')
+          UNION ALL
+          SELECT (
+            SELECT MIN(source) FROM events
+            WHERE status IN ('accepted', 'opened') AND source > distinct_sources.source
+          )
+          FROM distinct_sources
+          WHERE source IS NOT NULL
+        )
+        SELECT source FROM distinct_sources WHERE source IS NOT NULL
+      `);
+      this.inboxCountsStmt = this.database.prepare(`
+        SELECT
+          (SELECT COUNT(*) FROM events WHERE status IN ('accepted', 'opened') AND inbox_unread = 1) AS unread_count,
+          EXISTS (
+            SELECT 1 FROM events
+            WHERE status IN ('accepted', 'opened') AND inbox_unread = 1 AND severity = 'critical'
+          ) AS has_critical
+      `);
+      this.setUnreadStmt = this.database.prepare(`
+        UPDATE events
+        SET inbox_unread = ?, inbox_version = inbox_version + 1
+        WHERE id = ? AND status IN ('accepted', 'opened') AND inbox_version = ?
+      `);
+      this.countFailedEventsStmt = this.database.prepare(`
+        SELECT
+          COALESCE(SUM(CASE WHEN explicit_event_key = 1 THEN 1 ELSE 0 END), 0) AS global_count,
+          COALESCE(SUM(CASE WHEN explicit_event_key = 1 AND owner_id = ? THEN 1 ELSE 0 END), 0) AS caller_count,
+          COALESCE(SUM(CASE WHEN explicit_event_key = 0 THEN 1 ELSE 0 END), 0) AS one_shot_global_count,
+          COALESCE(SUM(CASE WHEN explicit_event_key = 0 AND owner_id = ? THEN 1 ELSE 0 END), 0) AS one_shot_caller_count
+        FROM events
+        WHERE status = 'failed'
+      `);
+      this.deleteUnacceptedOneShotStmt = this.database.prepare(`
+        DELETE FROM events
+        WHERE owner_id = ? AND id = ? AND explicit_event_key = 0
+          AND status = 'failed' AND accepted_at IS NULL AND opened_at IS NULL
+      `);
+      this.purgeFailedOneShotStmt = this.database.prepare(`
+        DELETE FROM events
+        WHERE explicit_event_key = 0 AND status = 'failed'
+          AND accepted_at IS NULL AND opened_at IS NULL AND created_at < ?
+      `);
+      this.purgeExpiredStmt = this.database.prepare(`
+        DELETE FROM events
+        WHERE accepted_at < ?
+           OR (explicit_event_key = 0 AND accepted_at IS NULL AND status = 'opened' AND opened_at < ?)
+      `);
+      this.attachmentHashesStmt = this.database.prepare(
+        "SELECT attachments FROM events WHERE attachments != '[]'",
+      );
+      this.upgradeSensitiveStmt = this.database.prepare(`
+        UPDATE events SET sensitive = 1
+        WHERE owner_id = ? AND id = ?
+        RETURNING *
+      `);
+      this.markAcceptedStmt = this.database.prepare(`
+        UPDATE events
+        SET accepted_at = COALESCE(accepted_at, ?),
+            inbox_at = COALESCE(inbox_at, ?),
+            status = CASE WHEN status = 'failed' THEN 'accepted' ELSE status END
+        WHERE owner_id = ? AND id = ?
+        RETURNING *
+      `);
+      this.markOpenedVersionedStmt = this.database.prepare(`
+        UPDATE events
+        SET status = 'opened',
+            opened_at = COALESCE(opened_at, ?),
+            inbox_at = COALESCE(inbox_at, ?),
+            inbox_unread = CASE WHEN inbox_version = ? THEN 0 ELSE inbox_unread END
+        WHERE owner_id = ? AND id = ?
+        RETURNING *
+      `);
+      this.markOpenedInitialStmt = this.database.prepare(`
+        UPDATE events
+        SET status = 'opened',
+            opened_at = COALESCE(opened_at, ?),
+            inbox_at = COALESCE(inbox_at, ?),
+            inbox_unread = CASE WHEN inbox_version = 0 THEN 0 ELSE inbox_unread END
+        WHERE owner_id = ? AND id = ?
+        RETURNING *
+      `);
+      this.associateConversationStmt = this.database.prepare(`
+        UPDATE events SET conversation_id = ?
+        WHERE owner_id = ? AND id = ? AND conversation_id IS NULL
+      `);
     } catch (error) {
       this.database.close();
       throw error;
     }
+  }
+
+  private statement(sql: string): PreparedStatement {
+    let cached = this.dynamicStatements.get(sql);
+    if (cached) return cached;
+    cached = this.database.prepare(sql);
+    if (this.dynamicStatements.size < MAX_CACHED_DYNAMIC_STATEMENTS) {
+      this.dynamicStatements.set(sql, cached);
+    }
+    return cached;
   }
 
   /** Insert a failed event, or return the original row for this owner's replayed key. */
@@ -237,14 +436,7 @@ export class EventStore {
   submitWithStatus(input: NewEvent): { created: boolean; event: StoredEvent } {
     const now = new Date().toISOString();
     const id = randomUUID();
-    const result = this.database.prepare(`
-      INSERT INTO events (
-        id, owner_id, idempotency_key, source, title, body, severity,
-        occurred_at, status, created_at, sensitive, silent, tags, click_behavior, attachments,
-        conversation_options, resolved_conversation_target, conversation_prompt, explicit_event_key
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (owner_id, idempotency_key) DO NOTHING
-    `).run(
+    const inserted = this.insertEventStmt.get(
       id,
       input.ownerId,
       input.idempotencyKey,
@@ -263,35 +455,39 @@ export class EventStore {
       input.resolvedConversationTarget ? JSON.stringify(input.resolvedConversationTarget) : null,
       input.conversationPrompt ?? null,
       input.explicitEventKey === false ? 0 : 1,
-    );
+    ) as Record<string, unknown> | undefined;
 
-    const row = this.database.prepare(
-      'SELECT * FROM events WHERE owner_id = ? AND idempotency_key = ?',
-    ).get(input.ownerId, input.idempotencyKey);
-    if (!row) throw new Error('Failed to persist event');
-    return { created: Number(result.changes) === 1, event: this.toEvent(row) };
+    if (inserted) {
+      return { created: true, event: this.toEvent(inserted) };
+    }
+    const existing = this.getByOwnerAndKeyStmt.get(input.ownerId, input.idempotencyKey) as Record<string, unknown> | undefined;
+    if (!existing) throw new Error('Failed to persist event');
+    return { created: false, event: this.toEvent(existing) };
   }
 
   /** Return an event only when it belongs to ownerId. */
   get(ownerId: string, eventId: string): StoredEvent | undefined {
-    const row = this.database.prepare(
-      'SELECT * FROM events WHERE owner_id = ? AND id = ?',
-    ).get(ownerId, eventId);
+    const row = this.getByOwnerAndIdStmt.get(ownerId, eventId) as Record<string, unknown> | undefined;
     return row ? this.toEvent(row) : undefined;
   }
 
   /** Find a replay by the submitting caller's idempotency key before processing attachments. */
   getByKey(ownerId: string, key: string): StoredEvent | undefined {
-    const row = this.database.prepare(
-      'SELECT * FROM events WHERE owner_id = ? AND idempotency_key = ?',
-    ).get(ownerId, key);
+    const row = this.getByOwnerAndKeyStmt.get(ownerId, key) as Record<string, unknown> | undefined;
     return row ? this.toEvent(row) : undefined;
   }
 
   /** Trusted Paseo UI lookup. Callers must authorize access before exposing the result. */
   getById(eventId: string): StoredEvent | undefined {
-    const row = this.database.prepare('SELECT * FROM events WHERE id = ?').get(eventId);
+    const row = this.getByIdStmt.get(eventId) as Record<string, unknown> | undefined;
     return row ? this.toEvent(row) : undefined;
+  }
+
+  /** Lightweight attachment metadata lookup for chunk streaming without loading event bodies. */
+  getAttachmentsById(eventId: string): AttachmentMetadata[] | undefined {
+    const row = this.getAttachmentsByIdStmt.get(eventId) as { attachments: string } | undefined;
+    if (!row) return undefined;
+    return row.attachments === '[]' ? [] : (JSON.parse(row.attachments) as AttachmentMetadata[]);
   }
 
   /** List visible Inbox events (`accepted` and `opened`) in reverse `inbox_at` order with keyset pagination. */
@@ -304,7 +500,7 @@ export class EventStore {
     }
     params.push(limit + 1);
 
-    const rows = this.database.prepare(`
+    const rows = this.statement(`
       SELECT
         id,
         source,
@@ -320,7 +516,11 @@ export class EventStore {
         sensitive,
         conversation_id,
         click_behavior,
-        CASE WHEN json_valid(attachments) THEN json_array_length(attachments) ELSE 0 END AS attachment_count
+        CASE
+          WHEN attachments = '[]' THEN 0
+          WHEN json_valid(attachments) THEN json_array_length(attachments)
+          ELSE 0
+        END AS attachment_count
       FROM events
       WHERE ${conditions.join(' AND ')}
       ORDER BY events.inbox_at DESC, id DESC
@@ -350,10 +550,7 @@ export class EventStore {
     const last = items.at(-1);
     // Keep choices independent of active filters, and old clients' strict output unchanged.
     const sources = query.includeSources
-      ? this.database.prepare(`
-          SELECT DISTINCT source FROM events
-          WHERE status IN ('accepted', 'opened') ORDER BY source
-        `).all().map((row) => row.source as string)
+      ? (this.distinctSourcesStmt.all() as Array<{ source: string }>).map((row) => row.source)
       : undefined;
     return {
       ...(sources && { sources }),
@@ -364,23 +561,17 @@ export class EventStore {
 
   /** Global unread count and critical-unread flag across all visible Inbox events. */
   inboxCounts(): InboxCounts {
-    const row = this.database.prepare(`
-      SELECT
-        COUNT(*) AS unread_count,
-        COALESCE(SUM(CASE WHEN severity = 'critical' THEN 1 ELSE 0 END), 0) AS critical_unread_count
-      FROM events
-      WHERE status IN ('accepted', 'opened') AND inbox_unread = 1
-    `).get() as { unread_count: number; critical_unread_count: number } | undefined;
+    const row = this.inboxCountsStmt.get() as { unread_count: number; has_critical: number } | undefined;
     return {
       unreadCount: Number(row?.unread_count ?? 0),
-      hasCriticalUnread: Number(row?.critical_unread_count ?? 0) > 0,
+      hasCriticalUnread: Number(row?.has_critical ?? 0) > 0,
     };
   }
 
   /** Mark all currently unread visible Inbox events as read without fabricating `opened_at`. */
   markAllRead(scope: Omit<InboxFilters, 'filter'> = {}): number {
     const { conditions, params } = buildInboxPredicate({ ...scope, filter: 'unread' });
-    const result = this.database.prepare(`
+    const result = this.statement(`
       UPDATE events
       SET inbox_unread = 0, inbox_version = inbox_version + 1
       WHERE ${conditions.join(' AND ')}
@@ -390,11 +581,7 @@ export class EventStore {
 
   /** A delayed row action must not supersede a newer explicit read decision. */
   setUnread(eventId: string, unread: boolean, expectedInboxVersion: number): boolean {
-    const result = this.database.prepare(`
-      UPDATE events
-      SET inbox_unread = ?, inbox_version = inbox_version + 1
-      WHERE id = ? AND status IN ('accepted', 'opened') AND inbox_version = ?
-    `).run(unread ? 1 : 0, eventId, expectedInboxVersion);
+    const result = this.setUnreadStmt.run(unread ? 1 : 0, eventId, expectedInboxVersion);
     return Number(result.changes) > 0;
   }
 
@@ -412,15 +599,7 @@ export class EventStore {
     oneShotCaller: number;
     oneShotGlobal: number;
   } {
-    const row = this.database.prepare(`
-      SELECT
-        COALESCE(SUM(CASE WHEN explicit_event_key = 1 THEN 1 ELSE 0 END), 0) AS global_count,
-        COALESCE(SUM(CASE WHEN explicit_event_key = 1 AND owner_id = ? THEN 1 ELSE 0 END), 0) AS caller_count,
-        COALESCE(SUM(CASE WHEN explicit_event_key = 0 THEN 1 ELSE 0 END), 0) AS one_shot_global_count,
-        COALESCE(SUM(CASE WHEN explicit_event_key = 0 AND owner_id = ? THEN 1 ELSE 0 END), 0) AS one_shot_caller_count
-      FROM events
-      WHERE status = 'failed'
-    `).get(ownerId, ownerId) as {
+    const row = this.countFailedEventsStmt.get(ownerId, ownerId) as {
       global_count: number;
       caller_count: number;
       one_shot_global_count: number;
@@ -436,11 +615,7 @@ export class EventStore {
 
   /** Delete a definitively failed one-shot event (server-generated key) that cannot be retried by the caller. */
   deleteUnacceptedOneShot(ownerId: string, eventId: string): boolean {
-    const result = this.database.prepare(`
-      DELETE FROM events
-      WHERE owner_id = ? AND id = ? AND explicit_event_key = 0
-        AND status = 'failed' AND accepted_at IS NULL AND opened_at IS NULL
-    `).run(ownerId, eventId);
+    const result = this.deleteUnacceptedOneShotStmt.run(ownerId, eventId);
     return Number(result.changes) === 1;
   }
 
@@ -452,11 +627,7 @@ export class EventStore {
     }
     const excluded = excludeEventIds && excludeEventIds.size > 0 ? [...excludeEventIds] : [];
     if (excluded.length === 0) {
-      this.database.prepare(`
-        DELETE FROM events
-        WHERE explicit_event_key = 0 AND status = 'failed'
-          AND accepted_at IS NULL AND opened_at IS NULL AND created_at < ?
-      `).run(cutoff.toISOString());
+      this.purgeFailedOneShotStmt.run(cutoff.toISOString());
       return;
     }
     const placeholders = excluded.map(() => '?').join(', ');
@@ -481,11 +652,7 @@ export class EventStore {
     const iso = cutoff.toISOString();
     const excluded = excludeEventIds && excludeEventIds.size > 0 ? [...excludeEventIds] : [];
     if (excluded.length === 0) {
-      const result = this.database.prepare(`
-        DELETE FROM events
-        WHERE accepted_at < ?
-           OR (explicit_event_key = 0 AND accepted_at IS NULL AND status = 'opened' AND opened_at < ?)
-      `).run(iso, iso);
+      const result = this.purgeExpiredStmt.run(iso, iso);
       return Number(result.changes);
     }
     const placeholders = excluded.map(() => '?').join(', ');
@@ -503,9 +670,9 @@ export class EventStore {
   /** Content addresses still referenced by retained events, for orphan-file sweeping. */
   attachmentHashes(): Set<string> {
     const hashes = new Set<string>();
-    const rows = this.database.prepare('SELECT attachments FROM events').all();
+    const rows = this.attachmentHashesStmt.all() as Array<{ attachments: string }>;
     for (const row of rows) {
-      const attachments = JSON.parse(row.attachments as string) as AttachmentMetadata[];
+      const attachments = JSON.parse(row.attachments) as AttachmentMetadata[];
       for (const attachment of attachments) hashes.add(attachment.sha256);
     }
     return hashes;
@@ -513,24 +680,15 @@ export class EventStore {
 
   /** Monotonically upgrade an event to sensitive (false -> true only, never downgrades). */
   upgradeSensitive(ownerId: string, eventId: string): StoredEvent | undefined {
-    this.database.prepare(`
-      UPDATE events SET sensitive = 1
-      WHERE owner_id = ? AND id = ? AND sensitive = 0
-    `).run(ownerId, eventId);
-    return this.get(ownerId, eventId);
+    const row = this.upgradeSensitiveStmt.get(ownerId, eventId) as Record<string, unknown> | undefined;
+    return row ? this.toEvent(row) : undefined;
   }
 
   /** Record daemon acceptance without moving an already opened event backwards or undoing read state. */
   markAccepted(ownerId: string, eventId: string): StoredEvent | undefined {
     const now = new Date().toISOString();
-    this.database.prepare(`
-      UPDATE events
-      SET accepted_at = COALESCE(accepted_at, ?),
-          inbox_at = COALESCE(inbox_at, ?),
-          status = CASE WHEN status = 'failed' THEN 'accepted' ELSE status END
-      WHERE owner_id = ? AND id = ?
-    `).run(now, now, ownerId, eventId);
-    return this.get(ownerId, eventId);
+    const row = this.markAcceptedStmt.get(now, now, ownerId, eventId) as Record<string, unknown> | undefined;
+    return row ? this.toEvent(row) : undefined;
   }
 
   /**
@@ -540,26 +698,10 @@ export class EventStore {
    */
   markOpened(ownerId: string, eventId: string, expectedInboxVersion?: number): StoredEvent | undefined {
     const now = new Date().toISOString();
-    if (expectedInboxVersion !== undefined) {
-      this.database.prepare(`
-        UPDATE events
-        SET status = 'opened',
-            opened_at = COALESCE(opened_at, ?),
-            inbox_at = COALESCE(inbox_at, ?),
-            inbox_unread = CASE WHEN inbox_version = ? THEN 0 ELSE inbox_unread END
-        WHERE owner_id = ? AND id = ?
-      `).run(now, now, expectedInboxVersion, ownerId, eventId);
-    } else {
-      this.database.prepare(`
-        UPDATE events
-        SET status = 'opened',
-            opened_at = COALESCE(opened_at, ?),
-            inbox_at = COALESCE(inbox_at, ?),
-            inbox_unread = CASE WHEN inbox_version = 0 THEN 0 ELSE inbox_unread END
-        WHERE owner_id = ? AND id = ?
-      `).run(now, now, ownerId, eventId);
-    }
-    return this.get(ownerId, eventId);
+    const row = (expectedInboxVersion !== undefined
+      ? this.markOpenedVersionedStmt.get(now, now, expectedInboxVersion, ownerId, eventId)
+      : this.markOpenedInitialStmt.get(now, now, ownerId, eventId)) as Record<string, unknown> | undefined;
+    return row ? this.toEvent(row) : undefined;
   }
 
   /** Persist the conversation selected for an event; repeated association is idempotent. */
@@ -570,13 +712,13 @@ export class EventStore {
   ): StoredEvent | undefined {
     const row = this.get(ownerId, eventId);
     if (!row) return undefined;
-    if (row.conversationId && row.conversationId !== conversationId) {
-      throw new Error('Event already has an associated conversation');
+    if (row.conversationId) {
+      if (row.conversationId !== conversationId) {
+        throw new Error('Event already has an associated conversation');
+      }
+      return row;
     }
-    this.database.prepare(`
-      UPDATE events SET conversation_id = ?
-      WHERE owner_id = ? AND id = ? AND conversation_id IS NULL
-    `).run(conversationId, ownerId, eventId);
+    this.associateConversationStmt.run(conversationId, ownerId, eventId);
     return this.get(ownerId, eventId);
   }
 
@@ -601,10 +743,12 @@ export class EventStore {
       conversationId: row.conversation_id as string | null,
       sensitive: row.sensitive === 1,
       silent: row.silent === 1,
-      tags: parseStoredTags(row.tags),
+      tags: row.tags === '[]' ? [] : parseStoredTags(row.tags),
       clickBehavior: normalizeClickBehavior(row.click_behavior),
-      attachments: JSON.parse(row.attachments as string) as AttachmentMetadata[],
-      conversationOptions: JSON.parse(row.conversation_options as string) as ConversationOverrides,
+      attachments: row.attachments === '[]' ? [] : (JSON.parse(row.attachments as string) as AttachmentMetadata[]),
+      conversationOptions: row.conversation_options === '{}'
+        ? {}
+        : (JSON.parse(row.conversation_options as string) as ConversationOverrides),
       resolvedConversationTarget: row.resolved_conversation_target
         ? (JSON.parse(row.resolved_conversation_target as string) as ResolvedConversationTarget)
         : null,

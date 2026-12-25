@@ -37,11 +37,13 @@ export function parseStrictJson(raw: string): unknown {
     if (raw.charCodeAt(index) !== 0x22) throw new StrictJsonError("invalid_json");
     const start = index;
     index++;
+    let hasEscape = false;
     while (index < length) {
       const code = raw.charCodeAt(index);
       if (code === 0x22) {
         index++;
         if (!decode) return "";
+        if (!hasEscape) return raw.slice(start + 1, index - 1);
         try {
           return JSON.parse(raw.slice(start, index)) as string;
         } catch {
@@ -49,6 +51,7 @@ export function parseStrictJson(raw: string): unknown {
         }
       }
       if (code === 0x5c) {
+        hasEscape = true;
         index += 2;
         if (index > length) throw new StrictJsonError("invalid_json");
         continue;
