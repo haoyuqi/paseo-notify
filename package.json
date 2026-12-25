@@ -35,8 +35,8 @@
     "@hyzyla/pdfium": "^3.0.1"
   },
   "devDependencies": {
-    "@getpaseo/client": "0.20.3",
-    "@getpaseo/plugin": "0.20.3",
+    "@getpaseo/client": "0.22.4",
+    "@getpaseo/plugin": "0.22.4",
     "@types/node": "^22",
     "@types/react": "~19.2.0",
     "@types/react-test-renderer": "19.3.1",
@@ -48,9 +48,7 @@
     "zod": "^4.6.6"
   },
   "overrides": {
-    "ws@8.20.0": "8.23.0",
     "semver@7.8.5": "7.8.6",
-    "zod@4.4.3": "$zod",
     "i18next@26.3.0": "26.3.4"
   }
 }
