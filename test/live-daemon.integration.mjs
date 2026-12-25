@@ -87,7 +87,28 @@ test("the isolated Paseo daemon serves attachments and restores delivery and Inb
     expectedAfterRestart = { ...status.body, rateLimit: { scope: "plugin", remaining: 3 } };
 
     const png = Buffer.from("89504e470d0a1a0a0000000d494844520000000100000001", "hex");
-    const pdf = Buffer.concat([Buffer.from("%PDF-1.0\n"), Buffer.alloc(60_000, 32)]);
+    const pdfObjects = [
+      { id: 1, body: "<< /Type /Catalog /Pages 2 0 R >>" },
+      { id: 2, body: "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>" },
+      { id: 3, body: "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents 4 0 R >>" },
+      { id: 4, body: "<< /Length 44 >>\nstream\nBT /F1 18 Tf 72 700 Td (Live Daemon Page 1) Tj ET\nendstream" },
+      { id: 5, body: "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>" },
+      { id: 6, body: "<< /Length 44 >>\nstream\nBT /F1 18 Tf 72 700 Td (Live Daemon Page 2) Tj ET\nendstream" },
+      { id: 7, body: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>" },
+    ];
+    let pdfText = "%PDF-1.4\n";
+    const pdfOffsets = [0];
+    for (const obj of pdfObjects) {
+      pdfOffsets[obj.id] = Buffer.byteLength(pdfText);
+      pdfText += `${obj.id} 0 obj\n${obj.body}\nendobj\n`;
+    }
+    const xrefPos = Buffer.byteLength(pdfText);
+    pdfText += `xref\n0 ${pdfObjects.length + 1}\n0000000000 65535 f \n`;
+    for (let id = 1; id <= pdfObjects.length; id += 1) {
+      pdfText += `${String(pdfOffsets[id]).padStart(10, "0")} 00000 n \n`;
+    }
+    pdfText += `trailer\n<< /Size ${pdfObjects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+    const pdf = Buffer.from(pdfText, "latin1");
     const attachments = [
       { name: "fixture.png", mime: "image/png", bytes: png },
       { name: "fixture.pdf", mime: "application/pdf", bytes: pdf },
@@ -142,12 +163,13 @@ test("the isolated Paseo daemon serves attachments and restores delivery and Inb
     assert.equal(reportDetail.clickBehavior, "details");
     assert.equal(reportDetail.conversationId, null);
     assert.deepEqual(reportDetail.attachments, attachments.map(({ name, mime, bytes }) => ({ name, mime, size: bytes.length })));
-    for (const [attachmentIndex, { bytes }] of attachments.entries()) {
+    // Images transfer over attachment-chunk; raw PDF bytes are refused over attachment-chunk.
+    {
       const decoded = [];
       let offset = 0;
       for (let i = 0; i < 3; i++) {
         const part = await client.invokePluginRpc("paseo-notify", "event.attachment-chunk", {
-          eventId: reportId, attachmentIndex, offset,
+          eventId: reportId, attachmentIndex: 0, offset,
         });
         const chunk = Buffer.from(part.base64, "base64");
         decoded.push(chunk);
@@ -155,8 +177,41 @@ test("the isolated Paseo daemon serves attachments and restores delivery and Inb
         assert.ok(chunk.length > 0);
         offset += chunk.length;
       }
-      assert.ok(Buffer.concat(decoded).equals(bytes), "Attachment bytes changed during transfer");
+      assert.ok(Buffer.concat(decoded).equals(png), "Image attachment bytes changed during transfer");
     }
+    await assert.rejects(
+      client.invokePluginRpc("paseo-notify", "event.attachment-chunk", {
+        eventId: reportId, attachmentIndex: 1, offset: 0,
+      }),
+    );
+
+    // Malicious PDF with JavaScript / OpenAction is rejected on ingest (400 invalid_attachment).
+    const maliciousPdf = Buffer.from(
+      "%PDF-1.4\n" +
+      "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /OpenAction << /Type /Action /S /JavaScript /JS (app.alert(1)) >> >>\nendobj\n" +
+      "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
+      "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n" +
+      "xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000118 00000 n \n0000000175 00000 n \n" +
+      "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n245\n%%EOF\n",
+      "latin1",
+    );
+    const blockedMalicious = await call("POST", path, {
+      ...sample,
+      eventKey: randomUUID(),
+      silent: true,
+      attachments: [{ name: "evil.pdf", mime: "application/pdf", base64: maliciousPdf.toString("base64") }],
+    });
+    assert.equal(blockedMalicious.status, 400);
+    assert.equal(blockedMalicious.body.code, "invalid_attachment");
+
+    const pdfInfo = await rpc("event.pdf-info", { eventId: reportId, attachmentIndex: 1 });
+    assert.equal(pdfInfo.pageCount, 2);
+    assert.equal(pdfInfo.pages.length, 2);
+    const pdfPage0 = await rpc("event.pdf-page", { eventId: reportId, attachmentIndex: 1, page: 0, width: 640 });
+    const pdfPage1 = await rpc("event.pdf-page", { eventId: reportId, attachmentIndex: 1, page: 1, width: 640 });
+    assert.equal(pdfPage0.mime, "image/png");
+    assert.equal(Buffer.from(pdfPage0.base64, "base64").subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+    assert.notEqual(pdfPage0.base64, pdfPage1.base64);
   } finally {
     await client.close();
   }

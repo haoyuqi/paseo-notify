@@ -31,6 +31,9 @@
     "test:coverage": "node --experimental-test-coverage --test-coverage-include='{client,server,shared}/*.ts*' --test-coverage-include='index.*' --test-coverage-include='.github/scripts/release-notes.mjs' --test test/*.test.ts .github/scripts/*.test.mjs test/*.e2e.ts",
     "test:daemon": "node --test test/live-daemon.integration.mjs"
   },
+  "dependencies": {
+    "@hyzyla/pdfium": "^3.0.1"
+  },
   "devDependencies": {
     "@getpaseo/client": "0.20.3",
     "@getpaseo/plugin": "0.20.3",

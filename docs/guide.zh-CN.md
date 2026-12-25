@@ -16,6 +16,19 @@
 - **静默入箱（仅进收件箱）**：在请求体中传 `"silent": true`（或在 `callers/<callerId>.json` 中设 `defaults.silent: true`），通知会直接写入未读收件箱并更新角标，不发送系统推送。静默通知同样计入投递配额；静默发送 `critical` 级别需在策略中显式开启 `policy.allowSilentCritical: true`。
 - **生命周期与保留期**：收件箱已读状态独立于 HTTP 投递生命周期（`status`、`acceptedAt`、`openedAt`）。阅读通知不会延长保留期（`retentionDays`，默认 30 天）。
 
+## 附件与 PDF 预览
+
+默认情况下，所有调用方均不允许上传附件。如需让指定调用方附带 PNG、JPEG 或 PDF 文件（每条通知最多 2 个，单个 ≤ 4 MiB）：
+
+1. 在 `$PASEO_HOME/paseo-notify/callers/<callerId>.json` 中配置 `policy.allowedAttachmentTypes`，仅列出该调用方实际需要的 MIME 类型（例如仅巡检报告可设为 `["application/pdf"]`）。
+2. 执行 `paseo plugin reload paseo-notify` 重载插件。
+
+### 预览与隐私边界
+
+- **按类型校验**：包含未授权类型的请求会被拒绝（`403 forbidden_attachment`），失败事件重试时也会按最新策略重新校验。
+- **PDF 入库前预检**：PDF 附件在写入磁盘和扣除投递配额前会先经过服务端安全检查，损坏、加密、超页/超大尺寸或包含脚本、动作、内嵌内容等高危特性的 PDF 会直接拒绝（`400 invalid_attachment`）。
+- **按需多端预览**：通知详情页中的 PDF 附件默认折叠，打开通知不会触发额外渲染。点击后可在单页卡片内翻页查看，或进入全屏多页缩放阅读，桌面端、Web、iOS 与 Android 体验一致；原始 PDF 文件始终留在主机，不会下发给客户端。
+
 ## Agent 会话
 
 通知默认打开**通知详情页**（`clickBehavior: "details"`）。如需让通知支持确认后启动 Agent 会话：

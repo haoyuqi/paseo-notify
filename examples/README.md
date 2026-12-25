@@ -10,7 +10,7 @@ Validated configuration examples for `paseo-notify` (`schemaVersion: 2`). Every 
 | --- | --- |
 | [`config.conversation.json`](config.conversation.json) | Global `config.json` with `listen`, `retentionDays`, default `conversation`, and `conversationOverrides` allowlists. |
 | [`callers/backup-job.json`](callers/backup-job.json) | Minimal first-party script caller with default `severity: "error"`. |
-| [`callers/backup-conversation.json`](callers/backup-conversation.json) | Caller authorized for confirmation-gated Agent conversations, attachments, `requireSensitive`, and a server-side `defaults.prompt`. |
+| [`callers/backup-conversation.json`](callers/backup-conversation.json) | Caller authorized for confirmation-gated Agent conversations, per-type attachments (`allowedAttachmentTypes`), `requireSensitive`, and a server-side `defaults.prompt`. |
 | [`callers/generic-webhook.json`](callers/generic-webhook.json) | Generic declarative JSON `mapping` caller (synthetic payload format) demonstrating `path` fallbacks, `truncate`, `eventKey`, `occurredAt`, and `severity` `valueMap`. |
 
 ## How to Use an Example

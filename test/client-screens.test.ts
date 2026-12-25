@@ -770,7 +770,7 @@ test("the command center opens the registered inbox and every registration is di
   assert.equal(disposers.length, 0);
 });
 
-test("inline attachments render images directly, embed PDFs on web, and avoid downloading PDFs on mobile", async (t) => {
+test("inline attachments render images directly and render unified multi-page PDF cards with fullscreen modal on mobile and web", async (t) => {
   handlers.set("event.detail-v2", async () => ({
     ok: true,
     event: {
@@ -782,7 +782,7 @@ test("inline attachments render images directly, embed PDFs on web, and avoid do
       unread: false,
       attachments: [
         { name: "test.png", mime: "image/png", size: 4096 },
-        { name: "test.pdf", mime: "application/pdf", size: 8192 },
+        { name: "report.pdf", mime: "application/pdf", size: 8192 },
       ],
     },
   }));
@@ -790,21 +790,74 @@ test("inline attachments render images directly, embed PDFs on web, and avoid do
     const done = (input as { offset: number }).offset === 3;
     return { base64: done ? "ZA==" : "YWJj", done };
   });
+  const pdfInfo = t.mock.fn(async () => ({
+    pageCount: 2,
+    pages: [
+      { width: 612, height: 792 },
+      { width: 612, height: 792 },
+    ],
+  }));
+  const pdfPage = t.mock.fn(async (input: unknown) => {
+    const { page, width } = input as { page: number; width: number };
+    return {
+      base64: page === 0 ? "UEFHRTA=" : "UEFHRTE=",
+      mime: "image/png" as const,
+      width,
+      height: Math.round(width * (792 / 612)),
+    };
+  });
   handlers.set("event.attachment-chunk", chunk);
+  handlers.set("event.pdf-info", pdfInfo);
+  handlers.set("event.pdf-page", pdfPage);
 
-  // Mobile: loads image inline (height 280, contain) and skips PDF download.
+  // Mobile (iOS): loads image via attachment-chunk, keeps PDF collapsed by default (zero PDF RPCs until clicked).
   const mobileTree = await render(t, createElement(EventDetailScreen, screenProps({ platform: "ios" })));
   assert.deepEqual(chunk.mock.calls.map((call) => call.arguments[0]), [
     { eventId: event.id, attachmentIndex: 0, offset: 0 },
     { eventId: event.id, attachmentIndex: 0, offset: 3 },
   ]);
-  const img = mobileTree.root.findByType("img");
-  assert.equal(img.props.source.uri, "data:image/png;base64,YWJjZA==");
-  assert.equal(img.props.resizeMode, "contain");
-  assert.equal(img.props.style.height, 280);
-  assert.match(JSON.stringify(mobileTree.toJSON()), /PDF preview is unavailable/);
+  assert.equal(mobileTree.root.findAllByType("iframe").length, 0);
+  assert.equal(pdfInfo.mock.callCount(), 0);
+  assert.equal(pdfPage.mock.callCount(), 0);
+  assert.equal(mobileTree.root.findAllByProps({ testID: "pdf-preview-1" }).length, 0);
 
-  // Web: also renders inline PDF DocumentFrame without a separate preview toggle button.
+  // Expanding the PDF card loads info + page 1 on demand.
+  await act(async () => mobileTree.root.findByProps({ testID: "pdf-expand-1" }).props.onPress());
+  assert.equal(pdfInfo.mock.callCount(), 1);
+  const pdfImg = mobileTree.root.findByProps({ testID: "pdf-preview-1" });
+  assert.equal(pdfImg.type, "img");
+  assert.equal(pdfImg.props.source.uri, "data:image/png;base64,UEFHRTA=");
+  assert.deepEqual(mobileTree.root.findByProps({ testID: "pdf-page-indicator-1" }).children, ["1", " / ", "2"]);
+
+  // Paginate to page 2 and back to page 1.
+  const nextBtn = mobileTree.root.findByProps({ testID: "pdf-next-1" });
+  await act(async () => nextBtn.props.onPress());
+  assert.equal(mobileTree.root.findByProps({ testID: "pdf-preview-1" }).props.source.uri, "data:image/png;base64,UEFHRTE=");
+  assert.deepEqual(mobileTree.root.findByProps({ testID: "pdf-page-indicator-1" }).children, ["2", " / ", "2"]);
+
+  const prevBtn = mobileTree.root.findByProps({ testID: "pdf-prev-1" });
+  await act(async () => prevBtn.props.onPress());
+  assert.equal(mobileTree.root.findByProps({ testID: "pdf-preview-1" }).props.source.uri, "data:image/png;base64,UEFHRTA=");
+
+  // Open fullscreen multi-page modal and test zoom controls.
+  const openModalBtn = mobileTree.root.findByProps({ testID: "pdf-fullscreen-open-1" });
+  await act(async () => openModalBtn.props.onPress());
+  const dialog = mobileTree.root.findByType("dialog");
+  assert.equal(dialog.props["aria-label"], "report.pdf");
+  assert.ok(mobileTree.root.findByProps({ testID: "pdf-modal-page-1-0" }));
+  assert.ok(mobileTree.root.findByProps({ testID: "pdf-modal-page-1-1" }));
+
+  const zoomInBtn = mobileTree.root.findByProps({ testID: "pdf-zoom-in-1" });
+  await act(async () => zoomInBtn.props.onPress());
+  assert.equal(mobileTree.root.findByProps({ testID: "pdf-zoom-reset-1" }).findByType("span").children.join(""), "125%");
+  await act(async () => mobileTree.root.findByProps({ testID: "pdf-zoom-reset-1" }).props.onPress());
+  assert.equal(mobileTree.root.findByProps({ testID: "pdf-zoom-reset-1" }).findByType("span").children.join(""), "100%");
+
+  // Collapsing hides the inline page preview again.
+  await act(async () => mobileTree.root.findByProps({ testID: "pdf-collapse-1" }).props.onPress());
+  assert.equal(mobileTree.root.findAllByProps({ testID: "pdf-preview-1" }).length, 0);
+
+  // Web/Desktop also keeps PDF collapsed by default and expands on click with retry recovery.
   handlers.set("event.detail-v2", async () => ({
     ok: true,
     event: {
@@ -819,9 +872,27 @@ test("inline attachments render images directly, embed PDFs on web, and avoid do
       ],
     },
   }));
-  handlers.set("event.attachment-chunk", async () => ({ base64: "JVBERi0xLjAK", done: true }));
-  const webTree = await render(t, createElement(EventDetailScreen, screenProps({ platform: "web" })));
-  const frame = webTree.root.findByProps({ testID: "pdf-preview-0" });
-  assert.equal(frame.type, "iframe");
-  assert.ok(String(frame.props.url).startsWith("blob:"));
+  let infoAttempts = 0;
+  handlers.set("event.pdf-info", async () => {
+    infoAttempts += 1;
+    if (infoAttempts === 1) throw new Error("transient render error");
+    return { pageCount: 1, pages: [{ width: 612, height: 792 }] };
+  });
+  handlers.set("event.pdf-page", async () => ({
+    base64: "UEFHRTA=",
+    mime: "image/png" as const,
+    width: 640,
+    height: 828,
+  }));
+  const webTree = await render(t, createElement(EventDetailScreen, screenProps({ platform: "web", compact: false })));
+  assert.equal(webTree.root.findAllByType("iframe").length, 0);
+  assert.equal(infoAttempts, 0);
+  await act(async () => webTree.root.findByProps({ testID: "pdf-expand-0" }).props.onPress());
+  assert.match(JSON.stringify(webTree.toJSON()), /PDF preview could not be loaded/);
+  await act(async () => webTree.root.findByProps({ testID: "pdf-retry-0" }).props.onPress());
+  const webPdfImg = webTree.root.findByProps({ testID: "pdf-preview-0" });
+  assert.equal(webPdfImg.type, "img");
+  assert.equal(webPdfImg.props.source.uri, "data:image/png;base64,UEFHRTA=");
+  // Single-page PDF hides Previous/Next pagination controls.
+  assert.equal(webTree.root.findAllByProps({ testID: "pdf-next-0" }).length, 0);
 });

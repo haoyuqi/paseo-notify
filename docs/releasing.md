@@ -2,9 +2,9 @@
 
 ## GitHub distribution
 
-GitHub is the initial distribution channel. Paseo accepts the public repository directly. The plugin's runtime uses Paseo's SDK, React Native, and Zod supplied by the host. Development still uses `npm ci` for type checking and tests.
+GitHub is the initial distribution channel. Paseo accepts the public repository directly. The plugin shares Paseo's SDK, React Native, and Zod supplied by the host, and installs its production runtime dependency through the `build` command declared in `paseo-plugin.json`. Development uses `npm ci` for type checking and tests.
 
-The release gate includes the regular CI suite. The daemon integration test packs the plugin with `npm pack`, unpacks it into a temporary directory, and installs it without the repository's `node_modules`. The package file list includes the manifest, both TypeScript entries, and all imported plugin modules.
+The release gate includes the regular CI suite. The daemon integration test packs the plugin with `npm pack`, unpacks it into a temporary directory, installs production dependencies cleanly without the repository's `node_modules`, and verifies startup and runtime behavior against an isolated Paseo daemon. The package file list includes the manifest, both TypeScript entries, and all imported plugin modules.
 
 ### Create the release
 
@@ -38,7 +38,7 @@ The request sends commit subjects from the release history and asks for English 
 Choose an npm scope you control. The examples below use `@haoyuqi/paseo-notify` as a candidate. Confirm scope ownership before changing the package identity. Keep the Paseo manifest ID `paseo-notify` for existing installations.
 
 1. Change `package.json` to the chosen npm name, remove `"private": true`, set `"publishConfig": {"access": "public"}`, and refresh `package-lock.json`. The repository URL and package file allowlist are already declared.
-2. Run the regular CI suite. Use `npm pack --dry-run --ignore-scripts` to inspect the file list and `npm pack --ignore-scripts` to create the release tarball. Verify that the tarball contains the manifest, both runtime entries, and the imported module directories. Keep any credentials and runtime data outside the package. If a future version adds installed runtime dependencies, use a publishable `npm-shrinkwrap.json` for Paseo registry review.
+2. Run the regular CI suite. Use `npm pack --dry-run --ignore-scripts` to inspect the file list and `npm pack --ignore-scripts` to create the release tarball. Verify that the tarball contains the manifest, both runtime entries, and the imported module directories. Keep any credentials and runtime data outside the package. Because the plugin declares installed production dependencies, include a publishable `npm-shrinkwrap.json` when submitting an npm release for Paseo registry review.
 3. For the first publish, sign in as an npm maintainer with 2FA and run `npm publish ./haoyuqi-paseo-notify-0.1.0.tgz --access public` against the verified tarball. Use the actual filename if the scope or version differs. npm versions cannot be reused.
 4. In an isolated Paseo daemon, install the exact package with `paseo plugin install npm:@haoyuqi/paseo-notify@0.1.0`. Verify plugin startup, text notification delivery, and opening the event.
 5. For later versions, bind the publishing workflow in npm's **Settings → Trusted publishing**. Use a GitHub-hosted runner, a supported Node/npm combination, and grant `id-token: write` to the npm publishing job. Validate the new binding with a successful publish within the npm activation window. Publish the exact tarball that passed validation.

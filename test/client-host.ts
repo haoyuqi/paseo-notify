@@ -29,6 +29,14 @@ export const FlatList = ({
 export const Icon = "i";
 export const Image = "img";
 export const DocumentFrame = "iframe";
+export const PixelRatio = { get: () => 2 };
+export const Modal = Object.assign(
+  ({ open, title, children }: { open: boolean; title: string; onOpenChange: (open: boolean) => void; children: ReactNode }) =>
+    open ? createElement("dialog", { "aria-label": title }, children) : null,
+  {
+    Content: ({ children }: { children: ReactNode }) => createElement("div", null, children),
+  },
+);
 export const AppState = undefined;
 export const BackHandler = undefined;
 export const SidebarRow = ({ trailing }: { trailing: ReactNode }) => createElement("aside", null, trailing);

@@ -45,7 +45,8 @@ The filename stem `<callerId>` (lowercase `.json` required; matches `^[a-zA-Z0-9
 | `enabled` | `boolean` | `true` | When `false`, rejects all auth requests and blocks first-time Agent creation for this caller's events (existing conversations remain reusable). |
 | `keys` | `KeyConfig[]` | *(required)* | `0`–`5` keys for zero-downtime rotation: `{ id, tokenHash, legacy?, expiresAt?, revokedAt? }`. `id` (`^[A-Za-z0-9_-]{4,32}$`) and `tokenHash` (`^sha256:[0-9a-f]{64}$`) must be globally unique across all caller files. |
 | `policy.allowedSources` | `string[]` | `[callerId]` | Non-empty deduplicated list of permitted `source` values. When `mapping.source` is unset, `allowedSources` must include `defaults.source ?? callerId`. |
-| `policy.allowAttachments` | `boolean` | `false` | Must be `true` to submit attachments in standard mode. |
+| `policy.allowAttachments` | `boolean` | `false` | Legacy shorthand: when `true` without `allowedAttachmentTypes`, allows all supported attachment MIME types (`image/png`, `image/jpeg`, `application/pdf`). Cannot be `false` when `allowedAttachmentTypes` is set. |
+| `policy.allowedAttachmentTypes` | `string[]` | *(none)* | Non-empty deduplicated list of allowed attachment MIME types (`"image/png"`, `"image/jpeg"`, `"application/pdf"`). When both `allowedAttachmentTypes` and `allowAttachments` are omitted, all attachments are rejected with `403 forbidden_attachment`. When set (e.g. `["application/pdf"]`), only listed types are permitted and the caller automatically receives the 12 MiB attachment body limit. |
 | `policy.maxSeverity` | `string` | `"critical"` | Maximum allowed severity (`info < warning < error < critical`). |
 | `policy.allowSilentCritical` | `boolean` | `false` | Permit silent `critical` notifications. Otherwise these return 403. |
 | `policy.requireSensitive` | `boolean` | `false` | Forces `sensitive: true` on all submissions and failed-event retries (monotonic upgrade). Recommended `true` for third-party webhooks. |
@@ -93,7 +94,7 @@ All endpoints are served over HTTP/1.1 at `http://<listen.host>:<listen.port>` (
 - **Authentication**: single `Authorization: Bearer pn_<keyId>.<secret>` header (duplicate headers rejected). Migrated keys marked `legacy: true` accept the original Bearer token. Omit this flag on new keys.
 - **Exact routes**: `POST /v1/notifications` and `GET /v1/notifications/<uuid>`. Query strings, absolute-form URLs, `Expect: 100-continue` (`417`), trailers, conflicting `Content-Length`/`Transfer-Encoding`, and `GET` bodies are rejected.
 - **Content type for `POST`**: single `Content-Type: application/json` (optional `charset=utf-8`), at most one `Content-Encoding: identity` (`415`), and either `Content-Length` or `Transfer-Encoding: chunked` (otherwise `411`).
-- **Tiered body size limits**: **256 KiB** for standard callers without `allowAttachments`, **512 KiB** for mapping callers, **12 MiB** for standard callers with `allowAttachments: true`.
+- **Tiered body size limits**: **256 KiB** for standard callers without attachment permissions, **512 KiB** for mapping callers, **12 MiB** for standard callers with `allowedAttachmentTypes` or `allowAttachments: true`.
 - **Ingress protection**: max 64 global / 16 per-IP TCP connections, 20 auth failures/min/IP (`429 ingress_rate_limited`), max 8 global / 2 per-caller concurrent body reads, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and `Connection: close` on early rejections.
 
 ### `POST /v1/notifications`
@@ -116,7 +117,7 @@ Unknown keys and duplicate JSON keys are rejected.
 | `sensitive` | `boolean` | No | Defaults to `defaults.sensitive ?? false`; monotonically upgraded when `policy.requireSensitive: true`. |
 | `clickBehavior` | `string` | No | `"details"` or `"conversation"`. Defaults to `defaults.clickBehavior ?? "details"`. |
 | `conversation` | `object` | No | Only valid when effective `clickBehavior` is `"conversation"`. Optional keys: `project`, `provider`, `modeId`, `thinkingOptionId` (merged with `defaults.conversation`; changing `provider` drops default provider's `modeId`/`thinkingOptionId`). |
-| `attachments` | `array` | No | Requires `policy.allowAttachments: true`. Max 2 objects: `{ name, mime, base64 }` (`name`: 1–128 chars without `/`, `\`, or control chars; `mime`: `image/png`, `image/jpeg`, `application/pdf`; ≤ 4 MiB decoded). |
+| `attachments` | `array` | No | Requires `policy.allowedAttachmentTypes` containing each attachment's MIME type (or legacy `policy.allowAttachments: true`). Max 2 objects: `{ name, mime, base64 }` (`name`: 1–128 chars without `/`, `\`, or control chars; `mime`: `image/png`, `image/jpeg`, `application/pdf`; ≤ 4 MiB decoded). |
 
 #### Response (`201 Created`)
 
@@ -132,7 +133,7 @@ Unknown keys and duplicate JSON keys are rejected.
 
 ### Attachments
 
-Standard callers with `policy.allowAttachments: true` may include up to 2 items in `attachments`, each decoded to ≤ 4 MiB with strict standard Base64 (`[A-Za-z0-9+/]+={0,2}`, no whitespace or newlines) and matching magic bytes for `image/png`, `image/jpeg`, or `application/pdf`.
+Standard callers with `policy.allowedAttachmentTypes` (or legacy `policy.allowAttachments: true`) may include up to 2 items in `attachments` whose `mime` is allowed by policy, each decoded to ≤ 4 MiB with strict standard Base64 (`[A-Za-z0-9+/]+={0,2}`, no whitespace or newlines) and matching magic bytes for `image/png`, `image/jpeg`, or `application/pdf`. PDF attachments are additionally verified before storage: corrupt, encrypted, > 200-page, oversized-MediaBox, decompression-bomb, and active/executable/embedded-feature PDFs (`/JavaScript`, `/JS`, `/OpenAction`, `/AA`, `/Launch`, `/GoToE`, `/GoToR`, `/RichMedia`, `/EmbeddedFile`, `/SubmitForm`, `/ImportData`, `/ResetForm`, `/XFA`) are rejected with `400 invalid_attachment`.
 
 ```bash
 B64="$(base64 -w 0 report.png)" # On macOS: base64 -i report.png | tr -d '\n'

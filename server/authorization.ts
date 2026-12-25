@@ -27,6 +27,17 @@ function isSeverity(value: string): value is Severity {
   return Object.hasOwn(SEVERITY_RANK, value);
 }
 
+function areAttachmentsAllowed(
+  policy: ResolvedCallerPolicy,
+  attachments: readonly { readonly mime: string }[],
+): boolean {
+  if (attachments.length === 0) return true;
+  if (!policy.allowAttachments || policy.allowedAttachmentTypes.length === 0) return false;
+  return attachments.every((attachment) =>
+    (policy.allowedAttachmentTypes as readonly string[]).includes(attachment.mime),
+  );
+}
+
 /** Stage 1: caller capability checks that do not require resolving conversation targets or disk I/O. */
 export function authorizeBasicSubmission(
   config: NotifyConfig,
@@ -43,7 +54,7 @@ export function authorizeBasicSubmission(
   if (event.severity === "critical" && event.silent && !policy.allowSilentCritical) {
     return deny("forbidden_silent_critical");
   }
-  if (event.attachments.length > 0 && !policy.allowAttachments) {
+  if (!areAttachmentsAllowed(policy, event.attachments)) {
     return deny("forbidden_attachment");
   }
   if (event.clickBehavior === "conversation") {
@@ -158,7 +169,7 @@ export function authorizeStoredEventForRetry(
   if (stored.severity === "critical" && stored.silent && !policy.allowSilentCritical) {
     return deny("forbidden_silent_critical");
   }
-  if (stored.attachments.length > 0 && !policy.allowAttachments) {
+  if (!areAttachmentsAllowed(policy, stored.attachments)) {
     return deny("forbidden_attachment");
   }
   if (stored.clickBehavior === "conversation") {

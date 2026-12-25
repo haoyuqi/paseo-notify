@@ -19,6 +19,9 @@ export const CURRENT_SCHEMA_VERSION = 2;
 export const SEVERITY_VALUES = ["info", "warning", "error", "critical"] as const;
 export type Severity = (typeof SEVERITY_VALUES)[number];
 
+export const ATTACHMENT_TYPE_VALUES = ["image/png", "image/jpeg", "application/pdf"] as const;
+export type AttachmentType = (typeof ATTACHMENT_TYPE_VALUES)[number];
+
 export const SEVERITY_RANK: Readonly<Record<Severity, number>> = {
   info: 0,
   warning: 1,
@@ -64,6 +67,7 @@ const callerConversationPolicySchema = z.strictObject({
 const callerPolicySchema = z.strictObject({
   allowedSources: z.array(sourceString).min(1).optional(),
   allowAttachments: z.boolean().optional(),
+  allowedAttachmentTypes: z.array(z.enum(ATTACHMENT_TYPE_VALUES)).min(1).optional(),
   maxSeverity: z.enum(SEVERITY_VALUES).optional(),
   requireSensitive: z.boolean().optional(),
   allowSilentCritical: z.boolean().optional(),
@@ -207,6 +211,7 @@ const SAFE_NESTED_KEYS = new Set([
   "policy",
   "allowedSources",
   "allowAttachments",
+  "allowedAttachmentTypes",
   "maxSeverity",
   "requireSensitive",
   "allowSilentCritical",
@@ -473,6 +478,16 @@ export function parseNotifyConfig(
       const dupIndex = hasDuplicates(policy.allowedSources);
       if (dupIndex !== -1) {
         issues.push({ code: "CONFIG_INVALID_POLICY", path: `${callerPath}.policy.allowedSources[${dupIndex}]` });
+      }
+    }
+
+    if (policy?.allowedAttachmentTypes) {
+      if (policy.allowAttachments === false) {
+        issues.push({ code: "CONFIG_INVALID_POLICY", path: `${callerPath}.policy.allowedAttachmentTypes` });
+      }
+      const dupIndex = hasDuplicates(policy.allowedAttachmentTypes);
+      if (dupIndex !== -1) {
+        issues.push({ code: "CONFIG_INVALID_POLICY", path: `${callerPath}.policy.allowedAttachmentTypes[${dupIndex}]` });
       }
     }
 

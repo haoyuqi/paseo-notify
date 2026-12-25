@@ -10,13 +10,15 @@ import {
 import type { MappedWireEvent } from "./event-mapper.ts";
 
 export const maxAttachmentBytes = 4 * 1024 * 1024;
+export const ATTACHMENT_MIME_VALUES = ["image/png", "image/jpeg", "application/pdf"] as const;
+export type AttachmentMime = (typeof ATTACHMENT_MIME_VALUES)[number];
 
 const eventKeyString = z.string().trim().min(1).max(128).regex(/^[^\u0000-\u001f\u007f]+$/u);
 const sourceString = z.string().trim().min(1).max(128).regex(/^[^\u0000-\u001f\u007f]+$/u);
 
 const attachmentSchema = z.strictObject({
   name: z.string().min(1).max(128).regex(/^[^/\\\u0000-\u001f]+$/u),
-  mime: z.enum(["image/png", "image/jpeg", "application/pdf"]),
+  mime: z.enum(ATTACHMENT_MIME_VALUES),
   // Only validate string type and length before caller authorization; strict base64
   // validation and decoding happen in decodeAttachment() after authorization succeeds.
   base64: z.string().min(4).max(Math.ceil(maxAttachmentBytes / 3) * 4),

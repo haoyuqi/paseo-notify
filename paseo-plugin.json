@@ -36,6 +36,14 @@
       "description": "Paseo 自托管通知收件箱，支持私网 HTTP 接入和静默投递。在手机或桌面查看告警，确认后再启动 Agent 排查。"
     }
   },
+  "build": [
+    [
+      "npm",
+      "ci",
+      "--omit=dev",
+      "--ignore-scripts"
+    ]
+  ],
   "requirements": {
     "paseo": ">=0.20.3"
   }

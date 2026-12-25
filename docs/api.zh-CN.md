@@ -45,7 +45,8 @@ $PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
 | `enabled` | `boolean` | `true` | 为 `false` 时拒绝认证请求，并禁止为该调用方的历史事件首次创建 Agent（已有会话仍可复用）。 |
 | `keys` | `KeyConfig[]` | *（必填）* | `0`–`5` 个密钥，用于无停机轮换：`{ id, tokenHash, legacy?, expiresAt?, revokedAt? }`。`id`（`^[A-Za-z0-9_-]{4,32}$`）与 `tokenHash`（`^sha256:[0-9a-f]{64}$`）在所有调用方文件中必须全局唯一。 |
 | `policy.allowedSources` | `string[]` | `[callerId]` | 非空、去重的允许 `source` 列表。未配置 `mapping.source` 时，必须包含 `defaults.source ?? callerId`。 |
-| `policy.allowAttachments` | `boolean` | `false` | 仅设为 `true` 时允许标准模式提交附件。 |
+| `policy.allowAttachments` | `boolean` | `false` | 兼容简写：未配置 `allowedAttachmentTypes` 且设为 `true` 时，允许全部受支持的附件 MIME 类型（`image/png`、`image/jpeg`、`application/pdf`）。不可与 `allowedAttachmentTypes` 同时设为 `false`。 |
+| `policy.allowedAttachmentTypes` | `string[]` | *（无）* | 非空、去重的允许附件 MIME 类型白名单（`"image/png"`、`"image/jpeg"`、`"application/pdf"`）。若同时省略 `allowedAttachmentTypes` 与 `allowAttachments`，则禁止上传任何附件（返回 `403 forbidden_attachment`）；若仅配置 `["application/pdf"]`，则仅允许上传 PDF 并自动启用 12 MiB 附件请求体上限。 |
 | `policy.maxSeverity` | `string` | `"critical"` | 允许的最高严重级别（`info < warning < error < critical`）。 |
 | `policy.allowSilentCritical` | `boolean` | `false` | 允许静默投递 `critical` 通知，否则返回 403。 |
 | `policy.requireSensitive` | `boolean` | `false` | 强制所有上报与失败重试升级为 `sensitive: true`。建议第三方 Webhook 均设为 `true`。 |
@@ -116,7 +117,7 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 | `sensitive` | `boolean` | 否 | 默认 `defaults.sensitive ?? false`；启用 `policy.requireSensitive: true` 时强制升级为 `true`。 |
 | `clickBehavior` | `string` | 否 | `details` 或 `conversation`，默认 `defaults.clickBehavior ?? "details"`。 |
 | `conversation` | `object` | 否 | 仅当生效 `clickBehavior` 为 `conversation` 时可用。可选键：`project`、`provider`、`modeId`、`thinkingOptionId`（与 `defaults.conversation` 合并；切换 `provider` 时丢弃默认 provider 的 `modeId`/`thinkingOptionId`）。 |
-| `attachments` | `array` | 否 | 需 `policy.allowAttachments: true`，最多 2 个 `{ name, mime, base64 }`（`name` 为 1–128 字符，不能含 `/`、`\` 或控制字符；`mime` 支持 PNG/JPEG/PDF，解码后 ≤ 4 MiB）。 |
+| `attachments` | `array` | 否 | 需 `policy.allowedAttachmentTypes` 包含对应 MIME 类型（或兼容配置 `policy.allowAttachments: true`），最多 2 个 `{ name, mime, base64 }`（`name` 为 1–128 字符，不能含 `/`、`\` 或控制字符；`mime` 支持 PNG/JPEG/PDF，解码后 ≤ 4 MiB）。 |
 
 #### 响应（`201 Created`）
 
@@ -132,7 +133,7 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 
 ### 附件编码
 
-具备 `policy.allowAttachments: true` 权限的标准调用方可在 `attachments` 中附带最多 2 个文件，单个解码后 ≤ 4 MiB，须使用严格标准 Base64（`[A-Za-z0-9+/]+={0,2}`，不含空白或换行）且文件魔数与 `image/png`、`image/jpeg` 或 `application/pdf` 一致：
+配置了 `policy.allowedAttachmentTypes`（或兼容配置 `policy.allowAttachments: true`）的标准调用方可在 `attachments` 中附带最多 2 个策略允许类型的文件，单个解码后 ≤ 4 MiB，须使用严格标准 Base64（`[A-Za-z0-9+/]+={0,2}`，不含空白或换行）且文件魔数与 `image/png`、`image/jpeg` 或 `application/pdf` 一致。PDF 附件在落盘前还会执行安全预检，自动拒绝损坏、加密、超过 200 页、超大页面尺寸、Flate 解压炸弹以及包含高危脚本/动作/内嵌对象的 PDF（`/JavaScript`、`/JS`、`/OpenAction`、`/AA`、`/Launch`、`/GoToE`、`/GoToR`、`/RichMedia`、`/EmbeddedFile`、`/SubmitForm`、`/ImportData`、`/ResetForm`、`/XFA`），均返回 `400 invalid_attachment`：
 
 ```bash
 B64="$(base64 -w 0 report.png)" # macOS：base64 -i report.png | tr -d '\n'

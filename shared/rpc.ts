@@ -235,3 +235,40 @@ export const attachmentChunkRpc = defineRpc({
 });
 
 export const attachmentChunkBytes = 48 * 1024;
+
+export const MAX_PDF_PAGES = 200;
+export const MIN_PDF_RENDER_WIDTH = 160;
+export const MAX_PDF_RENDER_WIDTH = 2048;
+
+export const pdfPageDimensionSchema = z.strictObject({
+  width: z.number().positive(),
+  height: z.number().positive(),
+});
+
+export const pdfInfoRpc = defineRpc({
+  name: "event.pdf-info",
+  input: z.strictObject({
+    eventId,
+    attachmentIndex: z.number().int().min(0).max(1),
+  }),
+  output: z.strictObject({
+    pageCount: z.number().int().min(1).max(MAX_PDF_PAGES),
+    pages: z.array(pdfPageDimensionSchema).min(1).max(MAX_PDF_PAGES),
+  }),
+});
+
+export const pdfPageRpc = defineRpc({
+  name: "event.pdf-page",
+  input: z.strictObject({
+    eventId,
+    attachmentIndex: z.number().int().min(0).max(1),
+    page: z.number().int().min(0).max(MAX_PDF_PAGES - 1),
+    width: z.number().int().min(MIN_PDF_RENDER_WIDTH).max(MAX_PDF_RENDER_WIDTH),
+  }),
+  output: z.strictObject({
+    base64: z.string().min(1),
+    mime: z.literal("image/png"),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+  }),
+});

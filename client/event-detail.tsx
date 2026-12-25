@@ -1,11 +1,10 @@
 import { loadNotificationDetail } from "./detail-retry";
-import { createPdfPreviewUrl } from "./pdf-preview";
+import { PdfAttachmentPreview } from "./pdf-preview-card";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useHosts, useRpc, useTranslation } from "@getpaseo/plugin/client";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, Pressable, ScrollView, Text, View } from "react-native";
-import { DocumentFrame } from "@getpaseo/plugin/client/ui";
 import {
   attachmentChunkRpc,
   eventDetailV2Rpc,
@@ -20,32 +19,27 @@ type DetailV2Result = RpcOutput<typeof eventDetailV2Rpc>;
 type EventDetail = Extract<DetailV2Result, { ok: true }>["event"];
 type Attachment = EventDetail["attachments"][number];
 
-function AttachmentPreview({
+function ImageAttachmentPreview({
   colors,
   eventId,
   attachment,
   index,
-  platform,
   requestChunk,
 }: {
   colors: PluginScreenProps["theme"]["colors"];
   eventId: string;
   attachment: Attachment;
   index: number;
-  platform: "ios" | "android" | "web";
   requestChunk: (input: RpcInput<typeof attachmentChunkRpc>) => Promise<RpcOutput<typeof attachmentChunkRpc>>;
 }) {
   const { t } = useTranslation(notifyMessages);
   const [uri, setUri] = useState<string | null>(null);
   const [error, setError] = useState(false);
-  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     let active = true;
-    let objectUrl: string | null = null;
     setUri(null);
     setError(false);
-    if (attachment.mime === "application/pdf" && platform !== "web") return () => { active = false; };
 
     void (async () => {
       try {
@@ -57,12 +51,7 @@ function AttachmentPreview({
           offset = nextAttachmentOffset(offset, part.base64);
           if (part.done) {
             if (active) {
-              if (attachment.mime === "application/pdf") {
-                objectUrl = createPdfPreviewUrl(base64);
-                setUri(objectUrl);
-              } else {
-                setUri(`data:${attachment.mime};base64,${base64}`);
-              }
+              setUri(`data:${attachment.mime};base64,${base64}`);
             }
             return;
           }
@@ -73,11 +62,8 @@ function AttachmentPreview({
         if (active) setError(true);
       }
     })();
-    return () => {
-      active = false;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [attachment.mime, eventId, index, platform, requestChunk, retryCount]);
+    return () => { active = false; };
+  }, [attachment.mime, eventId, index, requestChunk]);
 
   return (
     <View style={{ marginTop: 18 }}>
@@ -87,24 +73,7 @@ function AttachmentPreview({
       >
         {attachment.name} · {(attachment.size / 1024).toFixed(0)} KB
       </Text>
-      {attachment.mime === "application/pdf" ? error ? (
-        <View>
-          <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{t("pdfError")}</Text>
-          <Pressable accessibilityRole="button" onPress={() => setRetryCount((count) => count + 1)}>
-            <Text style={{ color: colors.accent, marginTop: 8 }}>{t("pdfRetry")}</Text>
-          </Pressable>
-        </View>
-      ) : (
-        platform === "web" && uri ? (
-          <View style={{ height: 440, width: "100%", borderRadius: 8, overflow: "hidden" }}>
-            <DocumentFrame url={uri} testID={`pdf-preview-${index}`} />
-          </View>
-        ) : platform === "web" ? (
-          <Text style={{ color: colors.foregroundMuted }}>{t("pdfLoading")}</Text>
-        ) : (
-          <Text style={{ color: colors.foregroundMuted }}>{t("pdfMobileUnavailable")}</Text>
-        )
-      ) : error ? (
+      {error ? (
         <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{t("imageError")}</Text>
       ) : uri ? (
         <Image
@@ -534,15 +503,25 @@ export function EventDetailView({
           <Text selectable style={styles.body}>{visibleDetail.body}</Text>
 
           {visibleDetail.attachments.map((attachment, index) => (
-            <AttachmentPreview
-              key={`${visibleDetail.id}-${attachment.name}-${index}`}
-              eventId={visibleDetail.id}
-              colors={theme.colors}
-              attachment={attachment}
-              index={index}
-              platform={layout.platform}
-              requestChunk={requestChunk}
-            />
+            attachment.mime === "application/pdf" ? (
+              <PdfAttachmentPreview
+                key={`${visibleDetail.id}-${attachment.name}-${index}`}
+                eventId={visibleDetail.id}
+                attachmentIndex={index}
+                attachment={attachment}
+                colors={theme.colors}
+                compact={layout.compact}
+              />
+            ) : (
+              <ImageAttachmentPreview
+                key={`${visibleDetail.id}-${attachment.name}-${index}`}
+                eventId={visibleDetail.id}
+                colors={theme.colors}
+                attachment={attachment}
+                index={index}
+                requestChunk={requestChunk}
+              />
+            )
           ))}
 
           {canStartAgent ? (

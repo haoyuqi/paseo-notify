@@ -10,7 +10,7 @@
 | --- | --- |
 | [`config.conversation.json`](config.conversation.json) | 完整全局 `config.json`，包含 `listen`、`retentionDays`、默认 `conversation` 与 `conversationOverrides` 白名单。 |
 | [`callers/backup-job.json`](callers/backup-job.json) | 极简自研脚本调用方，仅配置默认 `severity: "error"`。 |
-| [`callers/backup-conversation.json`](callers/backup-conversation.json) | 启用确认式 Agent 会话、附件、`requireSensitive` 与服务端排查指引 `defaults.prompt` 的调用方配置。 |
+| [`callers/backup-conversation.json`](callers/backup-conversation.json) | 启用确认式 Agent 会话、按类型附件白名单（`allowedAttachmentTypes`）、`requireSensitive` 与服务端排查指引 `defaults.prompt` 的调用方配置。 |
 | [`callers/generic-webhook.json`](callers/generic-webhook.json) | 通用声明式 JSON `mapping` 调用方（合成载荷），演示 `path` 回退、`truncate`、`eventKey`、`occurredAt` 与 `severity` `valueMap`。 |
 
 ## 使用方法

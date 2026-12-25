@@ -8,12 +8,12 @@ Paseo를 개인 서버용 프라이빗 푸시 채널이자 AI 트리아지 진�
 - **동기화된 앱 내 받은 편지함**: 사이드바의 **Paseo Notify**(읽지 않은 `critical` 알림이 있으면 빨간색으로 표시되는 실시간 미읽음 배지 포함) 또는 데스크톱 커맨드 센터에서 바로 열 수 있습니다. 읽음 상태(`읽지 않음` / `전체`), 소스, 심각도(`critical`, `error`, `warning`, `info`), 제목·본문 검색으로 필터링할 수 있습니다. 넓은 화면에서는 목록과 상세 내용을 나란히 보고 휴대폰에서는 한 화면씩 봅니다. 상세 내용이 로드되면 알림이 자동으로 읽음 처리되며 현재 읽지 않음 목록의 같은 위치에 남습니다. 오프라인이나 재연결 중에 OS 푸시 탭이 실패해도 알림은 받은 편지함에 읽지 않은 상태로 유지되며, 온라인 복구 시 자동으로 다시 불러옵니다.
 - **세 가지 전달 모드**: 일반 푸시(제목 + 120자 요약), 민감 모드(`sensitive: true`, OS 푸시에는 일반 미리보기만 표시하고 받은 편지함 목록에서는 본문 미리보기를 숨기며 상세 화면에서만 전문 표시), 무음 모드(`silent: true`, 휴대폰을 깨우지 않고 받은 편지함에만 기록).
 - **최소 JSON 또는 코드 없는 웹훅 매핑**: 서버 기본값을 활용해 `{ "title": "...", "body": "..." }`만 전송하거나, Alertmanager, Grafana, Uptime Kuma 같은 서드파티 웹훅 페이로드를 호출자별로 선언적으로 매핑할 수 있습니다.
-- **호스트 측 첨부파일**: PNG, JPEG, PDF 파일을 최대 2개(각 4 MiB 이하)까지 첨부할 수 있으며, 원본 파일은 호스트에 보관되고 인증된 플러그인 RPC를 통해 Paseo 안에서 미리볼 수 있습니다.
+- **호스트 측 첨부파일**: 호출자별로 허용 MIME 유형을 제한해 PNG, JPEG, PDF 파일을 최대 2개(각 4 MiB 이하)까지 첨부할 수 있습니다. 원본 파일은 호스트에 보관되며, PDF는 저장 전에 검증되고 기본적으로 접힌 상태로 표시되며 필요 시 호스트에서 페이지 단위로 렌더링되어 원본 PDF를 클라이언트로 전송하지 않고도 휴대폰과 데스크톱에서 일관되게 미리볼 수 있습니다.
 
 ## 설정 방법
 
 1. Paseo 데몬 홈 디렉터리에 소유자 전용 `paseo-notify/` 디렉터리를 만들고 `config.json`(`schemaVersion: 2`)과 제출자별 `callers/<callerId>.json` 파일을 생성합니다.
-2. 호출자 토큰(`pn_<keyId>.<secret>`)의 SHA-256 해시만 저장하고, 호출자별 정책(`allowedSources`, `maxSeverity`, `allowAttachments`, `requireSensitive`, `allowSilentCritical`, `conversation`), 기본값, 선택적 서버 측 `defaults.prompt`를 설정합니다.
+2. 호출자 토큰(`pn_<keyId>.<secret>`)의 SHA-256 해시만 저장하고, 호출자별 정책(`allowedSources`, `maxSeverity`, `allowedAttachmentTypes`, `requireSensitive`, `allowSilentCritical`, `conversation`), 기본값, 선택적 서버 측 `defaults.prompt`를 설정합니다.
 3. 프라이빗 HTTP 엔드포인트(기본값 `127.0.0.1:6766` 또는 설정한 프라이빗/LAN/Tailscale IP, 공개 및 와일드카드 바인딩은 거부)로 JSON을 전송합니다.
 
 예제 설정, 토큰 생성 명령, v0.1.x 마이그레이션 안내는 저장소의 README와 `examples/`를 참고하세요.

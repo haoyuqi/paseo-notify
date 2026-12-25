@@ -56,6 +56,8 @@ NODE
 
 package_file="$(npm pack --loglevel=error --ignore-scripts --pack-destination "$PASEO_HOME")"
 tar -xzf "$PASEO_HOME/$package_file" -C "$PASEO_HOME"
+cp package-lock.json "$PASEO_HOME/package/package-lock.json"
+npm --prefix "$PASEO_HOME/package" ci --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error
 if [[ "${1:-daemon}" != daemon ]]; then
   paseo daemon config set features.webUi.enabled true --home "$PASEO_HOME"
 fi

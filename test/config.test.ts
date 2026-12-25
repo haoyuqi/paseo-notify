@@ -291,6 +291,48 @@ test("validates conversation policy, defaults, and mapping cross-references at s
       },
     },
   }), "CONFIG_INVALID_POLICY");
+
+  // allowedAttachmentTypes validation
+  const pdfOnly = parseNotifyConfig(baseGlobal, {
+    ops: {
+      schemaVersion: 2,
+      keys: [],
+      policy: { allowedAttachmentTypes: ["application/pdf"] },
+    },
+  });
+  assert.deepEqual(pdfOnly.callers.ops?.policy?.allowedAttachmentTypes, ["application/pdf"]);
+
+  expectConfigError(() => parseNotifyConfig(baseGlobal, {
+    ops: {
+      schemaVersion: 2,
+      keys: [],
+      policy: { allowedAttachmentTypes: [] },
+    },
+  }), "CONFIG_INVALID_POLICY");
+
+  expectConfigError(() => parseNotifyConfig(baseGlobal, {
+    ops: {
+      schemaVersion: 2,
+      keys: [],
+      policy: { allowedAttachmentTypes: ["application/pdf", "application/pdf"] },
+    },
+  }), "CONFIG_INVALID_POLICY");
+
+  expectConfigError(() => parseNotifyConfig(baseGlobal, {
+    ops: {
+      schemaVersion: 2,
+      keys: [],
+      policy: { allowAttachments: false, allowedAttachmentTypes: ["application/pdf"] },
+    },
+  }), "CONFIG_INVALID_POLICY");
+
+  expectConfigError(() => parseNotifyConfig(baseGlobal, {
+    ops: {
+      schemaVersion: 2,
+      keys: [],
+      policy: { allowedAttachmentTypes: ["text/plain"] },
+    },
+  }), "CONFIG_INVALID_POLICY");
 });
 
 test("rejects shared state directory and non-private config file modes", () => {
