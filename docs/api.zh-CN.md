@@ -133,7 +133,7 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 
 ### 附件编码
 
-配置了 `policy.allowedAttachmentTypes`（或兼容配置 `policy.allowAttachments: true`）的标准调用方可在 `attachments` 中附带最多 2 个策略允许类型的文件，单个解码后 ≤ 4 MiB，须使用严格标准 Base64（`[A-Za-z0-9+/]+={0,2}`，不含空白或换行）且文件魔数与 `image/png`、`image/jpeg` 或 `application/pdf` 一致。PDF 附件在落盘前还会执行安全预检，自动拒绝损坏、加密、超过 200 页、超大页面尺寸、Flate 解压炸弹以及包含高危脚本/动作/内嵌对象的 PDF（`/JavaScript`、`/JS`、`/OpenAction`、`/AA`、`/Launch`、`/GoToE`、`/GoToR`、`/RichMedia`、`/EmbeddedFile`、`/SubmitForm`、`/ImportData`、`/ResetForm`、`/XFA`），均返回 `400 invalid_attachment`：
+配置了 `policy.allowedAttachmentTypes`（或兼容配置 `policy.allowAttachments: true`）的标准调用方可在 `attachments` 中附带最多 2 个策略允许类型的文件，单个解码后 ≤ 4 MiB，须使用严格标准 Base64（`[A-Za-z0-9+/]+={0,2}`，不含空白或换行）且文件魔数与 `image/png`、`image/jpeg` 或 `application/pdf` 一致。PDF 附件在落盘前还会执行安全预检，自动拒绝损坏、加密、超过 200 页、超大页面尺寸、Flate 解压炸弹以及包含高危脚本/动作/内嵌对象的 PDF（`/JavaScript`、`/JS`、`/OpenAction`、`/AA`、`/Launch`、`/GoToE`、`/GoToR`、`/RichMedia`、`/Movie`、`/Sound`、`/Rendition`、`/EmbeddedFile`、`/EmbeddedFiles`、`/SubmitForm`、`/ImportData`、`/ResetForm`、`/XFA`），均返回 `400 invalid_attachment`：
 
 ```bash
 B64="$(base64 -w 0 report.png)" # macOS：base64 -i report.png | tr -d '\n'
@@ -172,6 +172,6 @@ B64="$(base64 -w 0 report.png)" # macOS：base64 -i report.png | tr -d '\n'
 | `429` | `ingress_rate_limited` | 触发预认证 IP 失败限流或并发读体上限。 |
 | `429` | `caller_rate_limited` / `global_rate_limited` / `paseo_rate_limited` | 触发调用方、插件全局或 Paseo 投递限流。 |
 | `503` | `storage_capacity_reached` | 未接受（`failed`）积压达到上限（显式键事件：单调用方 200 / 全局 1,000；结果未知的一次性事件：在先回收过期一次性记录后，单调用方 50 / 全局 200）。已有显式键失败事件仍可显式重试。 |
-| `503` | `delivery_failed` | 与 Paseo daemon 通信发生传输异常（无法断言未送达，下游可能已接受但确认丢失）。显式键调用方可沿用原 `eventKey` 重试；省略 `eventKey` 重新提交可能产生重复推送。 |
+| `503` | `delivery_failed` | 与 Paseo daemon 通信发生传输异常（无法断言未送达，下游可能已接受但确认丢失），或 PDF 校验队列暂时繁忙（`PDF validation temporarily unavailable`，发生在落盘与扣除配额前）。显式键调用方可沿用原 `eventKey` 重试；传输异常后省略 `eventKey` 重新提交可能产生重复推送。 |
 
 SSH、Docker 与私网跨机接入方式见[远程与跨机接入](guide.zh-CN.md#远程与跨机接入)。
