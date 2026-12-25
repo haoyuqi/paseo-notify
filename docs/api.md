@@ -133,7 +133,7 @@ Unknown keys and duplicate JSON keys are rejected.
 
 ### Attachments
 
-Standard callers with `policy.allowedAttachmentTypes` (or legacy `policy.allowAttachments: true`) may include up to 2 items in `attachments` whose `mime` is allowed by policy, each decoded to ≤ 4 MiB with strict standard Base64 (`[A-Za-z0-9+/]+={0,2}`, no whitespace or newlines) and matching magic bytes for `image/png`, `image/jpeg`, or `application/pdf`. PDF attachments are additionally verified before storage: corrupt, encrypted, > 200-page, oversized-MediaBox, decompression-bomb, and active/executable/embedded-feature PDFs (`/JavaScript`, `/JS`, `/OpenAction`, `/AA`, `/Launch`, `/GoToE`, `/GoToR`, `/RichMedia`, `/EmbeddedFile`, `/SubmitForm`, `/ImportData`, `/ResetForm`, `/XFA`) are rejected with `400 invalid_attachment`.
+Standard callers with `policy.allowedAttachmentTypes` (or legacy `policy.allowAttachments: true`) may include up to 2 items in `attachments` whose `mime` is allowed by policy, each decoded to ≤ 4 MiB with strict standard Base64 (`[A-Za-z0-9+/]+={0,2}`, no whitespace or newlines) and matching magic bytes for `image/png`, `image/jpeg`, or `application/pdf`. PDF attachments are additionally verified before storage: corrupt, encrypted, > 200-page, oversized-MediaBox, decompression-bomb, and active/executable/embedded-feature PDFs (`/JavaScript`, `/JS`, `/OpenAction`, `/AA`, `/Launch`, `/GoToE`, `/GoToR`, `/RichMedia`, `/Movie`, `/Sound`, `/Rendition`, `/EmbeddedFile`, `/EmbeddedFiles`, `/SubmitForm`, `/ImportData`, `/ResetForm`, `/XFA`) are rejected with `400 invalid_attachment`.
 
 ```bash
 B64="$(base64 -w 0 report.png)" # On macOS: base64 -i report.png | tr -d '\n'
@@ -172,6 +172,6 @@ Look up a notification owned by the authenticated caller. Returns `200 OK` with 
 | `429` | `ingress_rate_limited` | Pre-auth IP failure limit or concurrent body-read cap exceeded. |
 | `429` | `caller_rate_limited` / `global_rate_limited` / `paseo_rate_limited` | Caller, shared plugin, or Paseo delivery limit reached. |
 | `503` | `storage_capacity_reached` | Unaccepted (`failed`) event backlog cap reached (`200`/caller or `1,000` global for explicit-key events; separate `50`/caller or `200` global cap for unknown-outcome one-shot events after reclaiming expired one-shot rows). Existing explicit-key failed events can still be retried. |
-| `503` | `delivery_failed` | Transport failure talking to the Paseo daemon (delivery confirmation may have been lost after downstream acceptance). Explicit-key callers can retry with the same `eventKey`; resubmitting without an `eventKey` may send a duplicate notification. |
+| `503` | `delivery_failed` | Transport failure talking to the Paseo daemon (delivery confirmation may have been lost after downstream acceptance), or the PDF validation queue is temporarily busy (`PDF validation temporarily unavailable`, before persistence or quota consumption). Explicit-key callers can retry with the same `eventKey`; resubmitting without an `eventKey` may send a duplicate notification after a transport failure. |
 
 For SSH, Docker, and private-network submission patterns, see [Remote & Cross-Host Submission](guide.md#remote--cross-host-submission).
