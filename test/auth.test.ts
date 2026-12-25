@@ -40,6 +40,11 @@ const config = parseNotifyConfig(
       keys: [{ id: "att001", tokenHash: hashToken(attachToken) }],
       policy: { allowAttachments: true },
     },
+    "pdf-only-job": {
+      schemaVersion: 2,
+      keys: [{ id: "pdf001", tokenHash: hashToken("pn_pdf001.8888888888888888888888888888888888888888888") }],
+      policy: { allowedAttachmentTypes: ["application/pdf"] },
+    },
     "webhook-job": {
       schemaVersion: 2,
       keys: [{ id: "map001", tokenHash: hashToken(mapToken) }],
@@ -53,18 +58,24 @@ test("supports multi-key rotation and assigns tiered body limits per caller", ()
   const first = auth.authenticate([`Bearer ${token1}`]);
   const second = auth.authenticate([`bearer ${token2}`]);
   const attach = auth.authenticate([`Bearer ${attachToken}`]);
+  const pdfOnly = auth.authenticate(["Bearer pn_pdf001.8888888888888888888888888888888888888888888"]);
   const mapped = auth.authenticate([`Bearer ${mapToken}`]);
   assert.equal(first.ok, true);
   assert.equal(second.ok, true);
   assert.equal(attach.ok, true);
+  assert.equal(pdfOnly.ok, true);
   assert.equal(mapped.ok, true);
-  if (first.ok && second.ok && attach.ok && mapped.ok) {
+  if (first.ok && second.ok && attach.ok && pdfOnly.ok && mapped.ok) {
     assert.equal(first.caller.id, "backup-job");
     assert.equal(first.caller.keyId, "rot001");
     assert.equal(first.caller.maxBodyBytes, STANDARD_MAX_BODY_BYTES);
+    assert.deepEqual(first.caller.policy.allowedAttachmentTypes, []);
     assert.equal(second.caller.id, "backup-job");
     assert.equal(second.caller.keyId, "rot002");
     assert.equal(attach.caller.maxBodyBytes, ATTACHMENT_MAX_BODY_BYTES);
+    assert.deepEqual(attach.caller.policy.allowedAttachmentTypes, ["image/png", "image/jpeg", "application/pdf"]);
+    assert.equal(pdfOnly.caller.maxBodyBytes, ATTACHMENT_MAX_BODY_BYTES);
+    assert.deepEqual(pdfOnly.caller.policy.allowedAttachmentTypes, ["application/pdf"]);
     assert.equal(mapped.caller.maxBodyBytes, MAPPING_MAX_BODY_BYTES);
     assert.ok(mapped.caller.mapping);
   }

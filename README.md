@@ -18,7 +18,7 @@ Your scripts and services submit JSON to a private HTTP endpoint (`127.0.0.1:676
 - **Silent delivery**: Set `silent: true` for Inbox-only notifications with the usual unread badge and quota.
 - **Rate limits & idempotent retries**: Separate HTTP ingress limits and notification delivery quotas, bounded storage backlog caps, and caller-scoped `eventKey` idempotency with no background retry queue.
 - **Agent conversations**: Every notification opens its details first. For events configured with `clickBehavior: "conversation"`, select **Start conversation** below the message and confirm to share the event and server-side guidance. Choose **Open conversation** to resume the same investigation on another device.
-- **Privacy-first host storage & attachments**: Full event bodies and up to 2 PNG, JPEG, or PDF attachments (4 MiB max each) stay in an owner-only directory on your host. Use `sensitive: true` or `policy.requireSensitive: true` for generic push previews. The Inbox retains sensitive titles but hides body previews.
+- **Privacy-first host storage & attachments**: Full event bodies and up to 2 PNG, JPEG, or PDF attachments (4 MiB max each, gated per caller via `policy.allowedAttachmentTypes`) stay in an owner-only directory on your host. PDF attachments are checked before storage, start collapsed, and render page by page on your host on demand—never sending raw PDF files to clients—providing a consistent single-page card with pagination plus a fullscreen multi-page viewer across desktop, web, iOS, and Android. Use `sensitive: true` or `policy.requireSensitive: true` for generic push previews. The Inbox retains sensitive titles but hides body previews.
 - **In-app Inbox**: Open the Inbox from the sidebar or desktop Command Center. Browse the list and details side by side on wide screens or one at a time on mobile. Filter by read status, source or severity, search titles and bodies, and preview attachments. Once details load, the alert is marked as read and stays in place in the current Unread view. If a push fails to open while offline, the alert stays unread and reloads on reconnect.
 - **Durable SQLite state & automatic retention**: Survives daemon restarts and automatically purges expired daemon-accepted events and unreferenced attachments (default: 30 days).
 
@@ -138,7 +138,7 @@ Your scripts and services submit JSON to a private HTTP endpoint (`127.0.0.1:676
 
 ## Documentation
 
-- [User Guide](docs/guide.md) — Agent conversations, declarative JSON mapping, SSH & private-network submission, key rotation, and configuration migration
+- [User Guide](docs/guide.md) — Inbox & silent delivery, attachments & PDF previews, Agent conversations, declarative JSON mapping, SSH & private-network submission, key rotation, and configuration migration
 - [Examples](examples/README.md) — test-validated `config.json` and `callers/*.json` starter files
 - [Configuration & API Reference](docs/api.md) — complete schemas, `mapping` syntax, HTTP endpoints, attachment encoding, retry semantics, quota, and error codes
 - [Security Policy](SECURITY.md) — privacy & push/model boundaries, supported versions, and vulnerability reporting

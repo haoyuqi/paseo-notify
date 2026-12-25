@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { deflateSync } from "node:zlib";
 import type { PluginNotifications } from "@getpaseo/plugin/server";
 import { hashToken } from "../server/auth.ts";
 import { parseNotifyConfig, type NotifyConfig } from "../server/config.ts";
 import { EventStore } from "../server/event-store.ts";
 import { startRuntime } from "../server/runtime.ts";
+import { buildSyntheticPdf } from "./pdf-fixture.ts";
 
 const ownerToken = "pn_ex0001.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ownerTokenRotated = "pn_ex0002.ccccccccccccccccccccccccccccccccccccccccccc";
@@ -149,10 +151,11 @@ test("submission enforces caller auth, policy, retry re-authorization, and survi
     assert.equal(historical.status, 201);
 
     // Failed event with attachment + sensitive: false
+    const validPdfBytes = buildSyntheticPdf(["Failed retry attachment"]);
     accepting = false;
     const failed = await call("POST", path, ownerToken, {
       ...event, eventKey: "attachment", sensitive: false, clickBehavior: "details",
-      attachments: [{ name: "test.pdf", mime: "application/pdf", base64: Buffer.from("%PDF-1.0").toString("base64") }],
+      attachments: [{ name: "test.pdf", mime: "application/pdf", base64: validPdfBytes.toString("base64") }],
     });
     assert.equal(failed.status, 429);
     assert.equal(failed.body.code, "paseo_rate_limited");
@@ -250,9 +253,10 @@ test("submission enforces caller auth, policy, retry re-authorization, and survi
     assert.equal(runtime.detail(failedId)?.sensitive, true);
     assert.equal(runtime.detail(failedId)?.body, "A text notification");
     assert.equal(runtime.detail(failedId)?.clickBehavior, "details");
-    const chunk = runtime.attachment(failedId, 0, 0, 1024);
-    assert.equal(Buffer.from(chunk?.base64 ?? "", "base64").toString(), "%PDF-1.0");
-    assert.equal(chunk?.done, true);
+    // Raw PDF bytes are never exposed through attachment-chunk; clients use pdfInfo/pdfPage instead.
+    assert.equal(runtime.attachment(failedId, 0, 0, 1024), undefined);
+    const failedPdfInfo = await runtime.pdfInfo(failedId, 0);
+    assert.equal(failedPdfInfo?.pageCount, 1);
 
     const acceptedReplay = await call("POST", path, ownerToken, {
       ...event, eventKey: "attachment", title: "Third payload", body: "Third payload body",
@@ -491,7 +495,8 @@ test("in-flight one-shot delivery survives retention sweep and unknown-outcome t
       },
     },
   );
-  const pdfBase64 = Buffer.from("%PDF-1.0\nhello").toString("base64");
+  const pngBytes = Buffer.from("89504e470d0a1a0a0000000d494844520000000100000001", "hex");
+  const pngBase64 = pngBytes.toString("base64");
   let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
   let releaseSend: (() => void) | undefined;
   let sendStarted: (() => void) | undefined;
@@ -541,7 +546,7 @@ test("in-flight one-shot delivery survives retention sweep and unknown-outcome t
     const inFlightResponse = post({
       title: "Slow push",
       body: "Still delivering",
-      attachments: [{ name: "a.pdf", mime: "application/pdf", base64: pdfBase64 }],
+      attachments: [{ name: "a.png", mime: "image/png", base64: pngBase64 }],
     });
     await startedPromise;
     runtime.sweepNow(new Date(Date.now() + 10 * 60_000));
@@ -551,14 +556,14 @@ test("in-flight one-shot delivery survives retention sweep and unknown-outcome t
     assert.equal(accepted.status, 201);
     const acceptedId = String(accepted.body.id);
     assert.equal(runtime.detail(acceptedId)?.status, "accepted");
-    assert.equal(Buffer.from(runtime.attachment(acceptedId, 0, 0, 1024)?.base64 ?? "", "base64").toString(), "%PDF-1.0\nhello");
+    assert.equal(Buffer.from(runtime.attachment(acceptedId, 0, 0, 1024)?.base64 ?? "", "base64").equals(pngBytes), true);
 
     // 2. Transport failure (unknown outcome) keeps the one-shot event openable, does not block explicit-key events, and cleans up after TTL
     mode = "throw-after-capture";
     const unknownOutcome = await post({
       title: "Ambiguous push",
       body: "May have arrived",
-      attachments: [{ name: "b.pdf", mime: "application/pdf", base64: pdfBase64 }],
+      attachments: [{ name: "b.png", mime: "image/png", base64: pngBase64 }],
     });
     assert.equal(unknownOutcome.status, 503);
     assert.equal(unknownOutcome.body.code, "delivery_failed");
@@ -672,4 +677,140 @@ test("silent delivery shares quota, publishes unread updates and preserves the o
   assert.equal(second.inboxSummary().unreadCount, 4);
   second.sweepNow(new Date(Date.now() + 31 * 86_400_000));
   assert.equal(second.inboxSummary().unreadCount, 0);
+});
+
+test("enforces allowedAttachmentTypes per caller, blocks malicious PDF attacks before storage, and renders stored PDF pages via runtime", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "notify-pdf-policy-e2e-"));
+  const pdfCallerToken = "pn_pdfc01.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const noAttachToken = "pn_noat01.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const pngBytes = Buffer.from("89504e470d0a1a0a0000000d494844520000000100000001", "hex");
+  const pdfBytes = buildSyntheticPdf(["Report Page 1", "Report Page 2"]);
+
+  const config = parseNotifyConfig(
+    { schemaVersion: 2 },
+    {
+      "pdf-caller": {
+        schemaVersion: 2,
+        keys: [{ id: "pdfc01", tokenHash: hashToken(pdfCallerToken) }],
+        policy: { allowedAttachmentTypes: ["application/pdf"] },
+      },
+      "no-attach": {
+        schemaVersion: 2,
+        keys: [{ id: "noat01", tokenHash: hashToken(noAttachToken) }],
+      },
+    },
+  );
+  const runtime = await startRuntime(directory, config, {
+    async send() { return { status: "sent", notificationId: "ok" }; },
+  }, { portOverride: 0 });
+  t.after(async () => {
+    await runtime.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const address = runtime.address!;
+  async function post(token: string, body: Record<string, unknown>) {
+    const response = await fetch(`http://${address.host}:${address.port}/v1/notifications`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  }
+
+  // Caller without attachment config cannot send PDF or PNG.
+  const noAttachPdf = await post(noAttachToken, {
+    title: "Blocked PDF",
+    body: "Should fail",
+    silent: true,
+    attachments: [{ name: "a.pdf", mime: "application/pdf", base64: pdfBytes.toString("base64") }],
+  });
+  assert.equal(noAttachPdf.status, 403);
+  assert.equal(noAttachPdf.body.code, "forbidden_attachment");
+
+  // PDF-only caller cannot send PNG.
+  const pdfCallerPng = await post(pdfCallerToken, {
+    title: "Blocked PNG",
+    body: "Should fail",
+    silent: true,
+    attachments: [{ name: "a.png", mime: "image/png", base64: pngBytes.toString("base64") }],
+  });
+  assert.equal(pdfCallerPng.status, 403);
+  assert.equal(pdfCallerPng.body.code, "forbidden_attachment");
+
+  // PDF-only caller cannot sneak PNG bytes with application/pdf mime.
+  const spoofed = await post(pdfCallerToken, {
+    title: "Spoofed PDF",
+    body: "Should fail magic check",
+    silent: true,
+    attachments: [{ name: "fake.pdf", mime: "application/pdf", base64: pngBytes.toString("base64") }],
+  });
+  assert.equal(spoofed.status, 400);
+  assert.equal(spoofed.body.code, "invalid_attachment");
+
+  // Malicious PDF attacks (JavaScript, hex-escaped OpenAction, Flate zip-bomb, corrupt PDF)
+  // are rejected with 400 BEFORE writing to disk or consuming delivery rate-limit quota.
+  const jsPdf = Buffer.from(
+    "%PDF-1.4\n" +
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /OpenAction << /Type /Action /S /JavaScript /JS (app.alert(1)) >> >>\nendobj\n" +
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n" +
+    "xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000118 00000 n \n0000000175 00000 n \n" +
+    "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n245\n%%EOF\n",
+    "latin1",
+  );
+  const corruptPdf = Buffer.from("%PDF-1.4\nnot-a-valid-pdf-body", "latin1");
+  const bombStream = deflateSync(Buffer.alloc(5 * 1024 * 1024, 0));
+  const bombPdf = Buffer.concat([
+    Buffer.from(
+      "%PDF-1.4\n" +
+      "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
+      "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
+      "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n" +
+      `4 0 obj\n<< /Filter /FlateDecode /Length ${bombStream.length} >>\nstream\n`,
+      "latin1",
+    ),
+    bombStream,
+    Buffer.from("\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n", "latin1"),
+  ]);
+
+  for (const [label, payload] of [["js.pdf", jsPdf], ["corrupt.pdf", corruptPdf], ["bomb.pdf", bombPdf]] as const) {
+    const rejected = await post(pdfCallerToken, {
+      title: `Attack ${label}`,
+      body: "Must be rejected before storage",
+      silent: true,
+      attachments: [{ name: label, mime: "application/pdf", base64: payload.toString("base64") }],
+    });
+    assert.equal(rejected.status, 400, `${label} should return 400`);
+    assert.equal(rejected.body.code, "invalid_attachment", `${label} should return invalid_attachment`);
+  }
+
+  // Zero files written to attachments/ and zero events in Inbox after all rejected attacks.
+  assert.deepEqual(await readdir(join(directory, "attachments")), []);
+  assert.equal(runtime.inboxSummary().unreadCount, 0);
+
+  // PDF-only caller still has full delivery quota (remaining 2 after 1 accepted send) and succeeds with clean PDF.
+  const accepted = await post(pdfCallerToken, {
+    title: "Valid PDF",
+    body: "With multi-page report",
+    silent: true,
+    attachments: [{ name: "report.pdf", mime: "application/pdf", base64: pdfBytes.toString("base64") }],
+  });
+  assert.equal(accepted.status, 201);
+  assert.deepEqual(accepted.body.rateLimit, { scope: "plugin", remaining: 2 });
+  const eventId = String(accepted.body.id);
+
+  // Raw PDF bytes cannot be downloaded via attachment-chunk.
+  assert.equal(runtime.attachment(eventId, 0, 0, 1024), undefined);
+
+  const info = await runtime.pdfInfo(eventId, 0);
+  assert.ok(info);
+  assert.equal(info.pageCount, 2);
+  const page0 = await runtime.pdfPage(eventId, 0, 0, 640);
+  const page1 = await runtime.pdfPage(eventId, 0, 1, 640);
+  assert.ok(page0 && page1);
+  assert.equal(page0.mime, "image/png");
+  assert.equal(Buffer.from(page0.base64, "base64").subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  assert.notEqual(page0.base64, page1.base64);
+  assert.equal(await runtime.pdfInfo(eventId, 1), undefined);
 });

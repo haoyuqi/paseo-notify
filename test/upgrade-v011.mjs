@@ -19,10 +19,10 @@ const notifications = { async send() {
   return { status: "sent", notificationId: "fixture" };
 } };
 const path = "/v1/notifications";
-const base64 = Buffer.from("%PDF-test").toString("base64");
+const base64 = Buffer.from("89504e470d0a1a0a0000000d494844520000000100000001", "hex").toString("base64");
 const event = {
   source: "job", eventKey: "before", title: "Test", body: "Fixture",
-  attachments: [{ name: "test.pdf", mime: "application/pdf", base64 }],
+  attachments: [{ name: "test.png", mime: "image/png", base64 }],
 };
 let runtime;
 try {

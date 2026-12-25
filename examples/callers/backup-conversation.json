@@ -9,7 +9,7 @@
   ],
   "policy": {
     "allowedSources": ["backup-conversation"],
-    "allowAttachments": true,
+    "allowedAttachmentTypes": ["image/png", "image/jpeg", "application/pdf"],
     "maxSeverity": "critical",
     "requireSensitive": true,
     "conversation": {

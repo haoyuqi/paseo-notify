@@ -62,7 +62,12 @@ async function openInbox(page) {
   await prompt.waitFor();
   assert.ok((await prompt.innerText()).includes("paseo-notify"));
   await page.getByRole("button", { name: "Allow", exact: true }).click();
-  await page.getByText("Paseo Notify", { exact: true }).first().click();
+  const sidebarBtn = page.getByTestId("plugin-sidebar-paseo-notify-notifications");
+  if (await sidebarBtn.count()) {
+    await sidebarBtn.click();
+  } else {
+    await page.getByText("Paseo Notify", { exact: true }).first().click();
+  }
   await page.getByText("Inbox", { exact: true }).waitFor();
   await page.getByText("Build completed", { exact: true }).waitFor();
   await page.getByText("Sensitive content. Open to view.", { exact: true }).waitFor();
@@ -86,6 +91,19 @@ try {
   await page.getByText("Private report", { exact: true }).waitFor({ state: "detached" });
   await page.getByText("Build completed", { exact: true }).click();
   await page.getByText("Synthetic summary", { exact: true }).first().waitFor();
+  assert.equal(await page.getByTestId("pdf-preview-0").count(), 0);
+  await page.getByTestId("pdf-expand-0").click();
+  await page.getByTestId("pdf-preview-0").waitFor();
+  assert.equal(await page.locator("iframe").count(), 0);
+  await page.getByTestId("pdf-page-indicator-0").getByText("1 / 2", { exact: true }).waitFor();
+  await page.getByTestId("pdf-next-0").click();
+  await page.getByTestId("pdf-page-indicator-0").getByText("2 / 2", { exact: true }).waitFor();
+  await page.getByTestId("pdf-fullscreen-open-0").click();
+  await page.getByTestId("pdf-modal-page-0-0").waitFor();
+  await page.getByTestId("pdf-modal-page-0-1").waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByTestId("pdf-collapse-0").click();
+  assert.equal(await page.getByTestId("pdf-preview-0").count(), 0);
   if (peer) await peer.getByText("Build completed", { exact: true }).waitFor({ state: "detached" });
   await page.getByText("Clear filters", { exact: true }).first().click();
   await page.getByText("Private report", { exact: true }).click();

@@ -67,8 +67,61 @@ test("default policy enforces least privilege: own source only, no attachments, 
     { ok: false, code: "forbidden_attachment" },
   );
   assert.deepEqual(
+    authorizeBasicSubmission(baseConfig, caller, makeEvent({
+      attachments: [{ name: "a.pdf", mime: "application/pdf", base64: "AAAA" }],
+    })),
+    { ok: false, code: "forbidden_attachment" },
+  );
+  assert.deepEqual(
     authorizeBasicSubmission(baseConfig, caller, makeEvent({ clickBehavior: "conversation" })),
     { ok: false, code: "forbidden_conversation" },
+  );
+});
+
+test("allowedAttachmentTypes restricts submissions to explicitly permitted MIME types", () => {
+  const pdfOnly = makeCaller("backup-job", { allowedAttachmentTypes: ["application/pdf"] });
+  assert.deepEqual(pdfOnly.policy.allowedAttachmentTypes, ["application/pdf"]);
+  assert.equal(pdfOnly.policy.allowAttachments, true);
+
+  assert.deepEqual(
+    authorizeBasicSubmission(baseConfig, pdfOnly, makeEvent({
+      attachments: [{ name: "report.pdf", mime: "application/pdf", base64: "AAAA" }],
+    })),
+    { ok: true },
+  );
+  assert.deepEqual(
+    authorizeBasicSubmission(baseConfig, pdfOnly, makeEvent({
+      attachments: [{ name: "shot.png", mime: "image/png", base64: "AAAA" }],
+    })),
+    { ok: false, code: "forbidden_attachment" },
+  );
+  assert.deepEqual(
+    authorizeBasicSubmission(baseConfig, pdfOnly, makeEvent({
+      attachments: [{ name: "photo.jpg", mime: "image/jpeg", base64: "AAAA" }],
+    })),
+    { ok: false, code: "forbidden_attachment" },
+  );
+  assert.deepEqual(
+    authorizeBasicSubmission(baseConfig, pdfOnly, makeEvent({
+      attachments: [
+        { name: "report.pdf", mime: "application/pdf", base64: "AAAA" },
+        { name: "shot.png", mime: "image/png", base64: "AAAA" },
+      ],
+    })),
+    { ok: false, code: "forbidden_attachment" },
+  );
+
+  // Legacy shorthand allowAttachments: true permits all supported types
+  const legacyAll = makeCaller("backup-job", { allowAttachments: true });
+  assert.deepEqual(legacyAll.policy.allowedAttachmentTypes, ["image/png", "image/jpeg", "application/pdf"]);
+  assert.deepEqual(
+    authorizeBasicSubmission(baseConfig, legacyAll, makeEvent({
+      attachments: [
+        { name: "report.pdf", mime: "application/pdf", base64: "AAAA" },
+        { name: "shot.png", mime: "image/png", base64: "AAAA" },
+      ],
+    })),
+    { ok: true },
   );
 });
 

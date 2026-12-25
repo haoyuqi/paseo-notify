@@ -11,6 +11,8 @@ import {
   markAllReadRpc,
   markMatchesReadRpc,
   markUnreadRpc,
+  pdfInfoRpc,
+  pdfPageRpc,
   setUnreadRpc,
   notificationOpenedRpc,
   notificationOpenedV2Rpc,
@@ -124,6 +126,18 @@ export default function contribute(server: PluginServerContext) {
     const result = (await started).attachment(eventId, attachmentIndex, offset, attachmentChunkBytes);
     if (!result) throw new Error("Attachment not found");
     return result;
+  });
+
+  server.handle(pdfInfoRpc, async ({ eventId, attachmentIndex }) => {
+    const result = await (await started).pdfInfo(eventId, attachmentIndex);
+    if (!result) throw new Error("PDF attachment not found");
+    return pdfInfoRpc.output.parse(result);
+  });
+
+  server.handle(pdfPageRpc, async ({ eventId, attachmentIndex, page, width }) => {
+    const result = await (await started).pdfPage(eventId, attachmentIndex, page, width);
+    if (!result) throw new Error("PDF attachment not found");
+    return pdfPageRpc.output.parse(result);
   });
 
   server.handle(startConversationRpc, async ({ eventId, confirmed, locale }, { paseo }) => {

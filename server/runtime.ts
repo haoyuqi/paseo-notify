@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, openSync, closeSync, readSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { mkdirSync, openSync, closeSync, readFileSync, readSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { PluginNotifications } from "@getpaseo/plugin/server";
 import { createAuthenticator, type AuthenticatedCaller } from "./auth.ts";
@@ -32,6 +32,7 @@ import {
 import { applyCallerMapping, MappingExecutionError } from "./event-mapper.ts";
 import { EventStore, type InboxFilters, type InboxListQuery, type StoredEvent } from "./event-store.ts";
 import { InboxCoordinator, type InboxSubscriptionTarget } from "./inbox.ts";
+import { createPdfRenderer } from "./pdf-renderer.ts";
 import { createRateLimiter } from "./rate-limiter.ts";
 import { ONE_SHOT_FAILED_RETENTION_MS, sweepRetention } from "./retention.ts";
 import {
@@ -111,6 +112,7 @@ export async function startRuntime(
   const store = new EventStore(join(directory, "events.sqlite"));
   const inbox = new InboxCoordinator(() => store.inboxCounts());
   const conversations = createConversations();
+  const pdfRenderer = createPdfRenderer();
   const authenticator = createAuthenticator(config);
   const limits = createRateLimiter();
   const deliveryAttempts = new Map<string, Promise<StoredEvent>>();
@@ -227,9 +229,22 @@ export async function startRuntime(
             conversationPrompt = caller.defaults?.prompt ?? null;
           }
 
-          // 8b. Attachment decoding & deep validation
+          // 8b. Attachment decoding, magic-byte validation, and PDF deep security audit
           const decoded = event.attachments.map((file) => ({ file, bytes: decodeAttachment(file) }));
           if (decoded.some(({ bytes }) => !bytes)) throw new HttpError(400, "Invalid attachment", "invalid_attachment");
+          for (const { file, bytes } of decoded) {
+            if (!bytes || file.mime !== "application/pdf") continue;
+            const sha256 = createHash("sha256").update(bytes).digest("hex");
+            try {
+              await pdfRenderer.validate(sha256, bytes);
+            } catch (error) {
+              const message = error instanceof Error ? error.message : "";
+              if (message === "PDF renderer is busy") {
+                throw new HttpError(503, "PDF validation temporarily unavailable", "delivery_failed");
+              }
+              throw new HttpError(400, "Invalid attachment", "invalid_attachment");
+            }
+          }
 
           // 9-10. Idempotency lookup; re-authorize stored failed event if present
           const previous = store.getByKey(caller.id, event.eventKey);
@@ -442,7 +457,8 @@ export async function startRuntime(
     },
     attachment(id: string, index: number, offset: number, maximum: number) {
       const file = store.getAttachmentsById(id)?.[index];
-      if (!file || offset > file.size) return undefined;
+      // Raw PDF bytes stay on the daemon host; clients preview PDFs exclusively via rendered PNGs.
+      if (!file || file.mime === "application/pdf" || offset > file.size) return undefined;
       const length = Math.min(maximum, file.size - offset);
       if (length === 0) return { base64: "", done: true };
       const chunk = Buffer.allocUnsafe(length);
@@ -454,12 +470,25 @@ export async function startRuntime(
         closeSync(fd);
       }
     },
+    async pdfInfo(id: string, index: number) {
+      const file = store.getAttachmentsById(id)?.[index];
+      if (!file || file.mime !== "application/pdf") return undefined;
+      const filePath = join(attachmentDirectory, file.sha256);
+      return pdfRenderer.info(file.sha256, () => readFileSync(filePath));
+    },
+    async pdfPage(id: string, index: number, page: number, width: number) {
+      const file = store.getAttachmentsById(id)?.[index];
+      if (!file || file.mime !== "application/pdf") return undefined;
+      const filePath = join(attachmentDirectory, file.sha256);
+      return pdfRenderer.renderPage(file.sha256, () => readFileSync(filePath), page, width);
+    },
     async close() {
       clearInterval(retentionTimer);
       inbox.close();
       await serverHandle?.close();
       await Promise.allSettled(deliveryAttempts.values());
       await conversations.drain();
+      await pdfRenderer.close();
       store.close();
     },
   };

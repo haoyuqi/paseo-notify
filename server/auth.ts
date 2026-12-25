@@ -1,6 +1,8 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
+  ATTACHMENT_TYPE_VALUES,
   tokenPattern,
+  type AttachmentType,
   type CallerDefaults,
   type CallerPolicy,
   type NotifyConfig,
@@ -26,6 +28,7 @@ export interface ResolvedCallerConversationPolicy {
 export interface ResolvedCallerPolicy {
   readonly allowedSources: readonly string[];
   readonly allowAttachments: boolean;
+  readonly allowedAttachmentTypes: readonly AttachmentType[];
   readonly maxSeverity: Severity;
   readonly requireSensitive: boolean;
   readonly allowSilentCritical: boolean;
@@ -71,9 +74,15 @@ export function hashToken(token: string): string {
 
 export function resolveCallerPolicy(callerId: string, policy?: CallerPolicy): ResolvedCallerPolicy {
   const conv = policy?.conversation;
+  const allowedAttachmentTypes: AttachmentType[] = policy?.allowedAttachmentTypes
+    ? [...policy.allowedAttachmentTypes]
+    : policy?.allowAttachments === true
+      ? [...ATTACHMENT_TYPE_VALUES]
+      : [];
   return {
     allowedSources: policy?.allowedSources ? [...policy.allowedSources] : [callerId],
-    allowAttachments: policy?.allowAttachments ?? false,
+    allowAttachments: allowedAttachmentTypes.length > 0,
+    allowedAttachmentTypes,
     maxSeverity: policy?.maxSeverity ?? "critical",
     requireSensitive: policy?.requireSensitive ?? false,
     allowSilentCritical: policy?.allowSilentCritical ?? false,

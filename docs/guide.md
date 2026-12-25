@@ -16,6 +16,19 @@ Accepted notifications stay browsable inside Paseo through the **Paseo Notify** 
 - **Silent (Inbox-only) delivery**: Set `"silent": true` in the request payload (or `defaults.silent: true` in `callers/<callerId>.json`) to record an event directly into the unread Inbox without sending an OS push. Silent submissions still consume the normal delivery quota; silent `critical` events require `policy.allowSilentCritical: true`.
 - **Lifecycle and retention**: Inbox read state is separate from the HTTP delivery lifecycle (`status`, `acceptedAt`, `openedAt`). Reading a notification does not extend its retention period (`retentionDays`, 30 days by default).
 
+## Attachments & PDF Previews
+
+Attachments are disabled for every caller by default. To let a caller attach PNG, JPEG, or PDF files (up to 2 files per notification, 4 MiB max each):
+
+1. Configure `policy.allowedAttachmentTypes` in `$PASEO_HOME/paseo-notify/callers/<callerId>.json` with only the MIME types that caller needs (for example, `["application/pdf"]` for report jobs).
+2. Reload the plugin (`paseo plugin reload paseo-notify`).
+
+### Behavior & Privacy Guarantees
+
+- **Per-type enforcement**: Submissions containing disallowed MIME types are rejected (`403 forbidden_attachment`), including when retrying previously failed events.
+- **Pre-storage PDF checks**: PDF attachments are validated on the server before being saved or charged against delivery quota; malformed, encrypted, oversized, or active/scripted/embedded-content PDFs are rejected (`400 invalid_attachment`).
+- **On-demand multi-platform preview**: On the detail screen, PDF attachments start collapsed so opening a notification does not trigger unnecessary rendering. Select a PDF card to preview pages one at a time with Previous/Next controls, or open the fullscreen multi-page viewer with zoom on desktop, web, iOS, and Android. Raw PDF files stay on your host and are never sent to clients.
+
 ## Agent Conversations
 
 Notifications open the **Notification Details** screen by default (`clickBehavior: "details"`). To let a notification launch a confirmation-gated Agent conversation:
