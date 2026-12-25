@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, Pressable, ScrollView, Text, View } from "react-native";
 import { DocumentFrame } from "@getpaseo/plugin/client/ui";
 import {
+  attachmentChunkBytes,
   attachmentChunkRpc,
   eventDetailV2Rpc,
   normalizeConversationLocale,
@@ -19,6 +20,9 @@ import { notifyMessages, severityKeys } from "./translations";
 type DetailV2Result = RpcOutput<typeof eventDetailV2Rpc>;
 type EventDetail = Extract<DetailV2Result, { ok: true }>["event"];
 type Attachment = EventDetail["attachments"][number];
+
+const MAX_ATTACHMENT_CHUNKS = 128;
+const ATTACHMENT_CHUNK_CONCURRENCY = 6;
 
 function AttachmentPreview({
   colors,
@@ -47,23 +51,88 @@ function AttachmentPreview({
     setError(false);
     if (attachment.mime === "application/pdf" && platform !== "web") return () => { active = false; };
 
+    const applyCompletedBase64 = (completed: string) => {
+      if (!active) return;
+      if (attachment.mime === "application/pdf") {
+        objectUrl = createPdfPreviewUrl(completed);
+        setUri(objectUrl);
+      } else {
+        setUri(`data:${attachment.mime};base64,${completed}`);
+      }
+    };
+
     void (async () => {
       try {
-        let offset = 0;
-        let base64 = "";
-        for (let chunks = 0; chunks < 128; chunks += 1) {
+        const first = await requestChunk({ eventId, attachmentIndex: index, offset: 0 });
+        if (!active) return;
+        if (first.done) {
+          applyCompletedBase64(first.base64);
+          return;
+        }
+        if (!first.base64) throw new Error("Empty attachment chunk");
+
+        const firstBytes = nextAttachmentOffset(0, first.base64);
+        if (firstBytes === attachmentChunkBytes && attachment.size > attachmentChunkBytes) {
+          const offsets: number[] = [];
+          for (let nextOffset = firstBytes; nextOffset < attachment.size; nextOffset += firstBytes) {
+            offsets.push(nextOffset);
+          }
+          if (offsets.length + 1 > MAX_ATTACHMENT_CHUNKS) {
+            throw new Error("Attachment exceeded the supported preview size");
+          }
+          const parts = new Array<string>(offsets.length + 1);
+          parts[0] = first.base64;
+          let cursor = 0;
+          let sawDone = false;
+          let failed: unknown = null;
+          const workers = Math.min(ATTACHMENT_CHUNK_CONCURRENCY, offsets.length);
+          await Promise.all(
+            Array.from({ length: workers }, async () => {
+              while (active && failed === null) {
+                const slot = cursor;
+                if (slot >= offsets.length) return;
+                cursor += 1;
+                try {
+                  const part = await requestChunk({ eventId, attachmentIndex: index, offset: offsets[slot]! });
+                  if (!part.base64 && !part.done) throw new Error("Empty attachment chunk");
+                  parts[slot + 1] = part.base64;
+                  if (part.done) sawDone = true;
+                } catch (err) {
+                  failed = err;
+                  return;
+                }
+              }
+            }),
+          );
+          if (!active) return;
+          if (failed !== null) throw failed;
+          let base64 = parts.join("");
+          if (!sawDone) {
+            let offset = offsets.length > 0 ? offsets[offsets.length - 1]! + firstBytes : firstBytes;
+            for (let chunks = offsets.length + 1; chunks < MAX_ATTACHMENT_CHUNKS; chunks += 1) {
+              const part = await requestChunk({ eventId, attachmentIndex: index, offset });
+              base64 += part.base64;
+              offset = nextAttachmentOffset(offset, part.base64);
+              if (part.done) {
+                sawDone = true;
+                break;
+              }
+              if (!part.base64) throw new Error("Empty attachment chunk");
+            }
+            if (!sawDone) throw new Error("Attachment exceeded the supported preview size");
+          }
+          applyCompletedBase64(base64);
+          return;
+        }
+
+        let offset = firstBytes;
+        let base64 = first.base64;
+        for (let chunks = 1; chunks < MAX_ATTACHMENT_CHUNKS; chunks += 1) {
           const part = await requestChunk({ eventId, attachmentIndex: index, offset });
           base64 += part.base64;
           offset = nextAttachmentOffset(offset, part.base64);
           if (part.done) {
-            if (active) {
-              if (attachment.mime === "application/pdf") {
-                objectUrl = createPdfPreviewUrl(base64);
-                setUri(objectUrl);
-              } else {
-                setUri(`data:${attachment.mime};base64,${base64}`);
-              }
-            }
+            applyCompletedBase64(base64);
             return;
           }
           if (!part.base64) throw new Error("Empty attachment chunk");
@@ -77,7 +146,7 @@ function AttachmentPreview({
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [attachment.mime, eventId, index, platform, requestChunk, retryCount]);
+  }, [attachment.mime, attachment.size, eventId, index, platform, requestChunk, retryCount]);
 
   return (
     <View style={{ marginTop: 18 }}>

@@ -28,6 +28,7 @@ export class InboxCoordinator {
   readonly epoch = randomUUID();
   private revision = 0;
   private closed = false;
+  private cachedSnapshot: InboxSnapshot | null = null;
   private readonly subscribers = new Set<Subscriber>();
   private readonly readCounts: () => InboxCounts;
 
@@ -36,17 +37,23 @@ export class InboxCoordinator {
   }
 
   snapshot(): InboxSnapshot {
+    if (this.cachedSnapshot && this.cachedSnapshot.revision === this.revision) {
+      return this.cachedSnapshot;
+    }
     const counts = this.readCounts();
-    return {
+    const next: InboxSnapshot = {
       epoch: this.epoch,
       revision: this.revision,
       unreadCount: counts.unreadCount,
       hasCriticalUnread: counts.hasCriticalUnread,
     };
+    this.cachedSnapshot = next;
+    return next;
   }
 
   notifyChanged(): InboxSnapshot {
     this.revision += 1;
+    this.cachedSnapshot = null;
     const next = this.snapshot();
     for (const subscriber of this.subscribers) {
       this.enqueue(subscriber, next);
