@@ -1,3 +1,4 @@
+import { encodeRgbPng } from "../server/png.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -86,7 +87,7 @@ test("the isolated Paseo daemon serves attachments and restores delivery and Inb
     assert.deepEqual(status.body.rateLimit, { scope: "plugin", remaining: 2 });
     expectedAfterRestart = { ...status.body, rateLimit: { scope: "plugin", remaining: 3 } };
 
-    const png = Buffer.from("89504e470d0a1a0a0000000d494844520000000100000001", "hex");
+    const png = encodeRgbPng(Buffer.from([12, 34, 56, 255]), 1, 1);
     const pdfObjects = [
       { id: 1, body: "<< /Type /Catalog /Pages 2 0 R >>" },
       { id: 2, body: "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>" },

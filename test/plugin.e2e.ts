@@ -1,3 +1,4 @@
+import { encodeRgbPng } from "../server/png.ts";
 import assert from "node:assert/strict";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { request } from "node:http";
@@ -495,7 +496,7 @@ test("in-flight one-shot delivery survives retention sweep and unknown-outcome t
       },
     },
   );
-  const pngBytes = Buffer.from("89504e470d0a1a0a0000000d494844520000000100000001", "hex");
+  const pngBytes = encodeRgbPng(Buffer.from([12, 34, 56, 255]), 1, 1);
   const pngBase64 = pngBytes.toString("base64");
   let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
   let releaseSend: (() => void) | undefined;
@@ -683,7 +684,7 @@ test("enforces allowedAttachmentTypes per caller, blocks malicious PDF attacks b
   const directory = await mkdtemp(join(tmpdir(), "notify-pdf-policy-e2e-"));
   const pdfCallerToken = "pn_pdfc01.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
   const noAttachToken = "pn_noat01.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-  const pngBytes = Buffer.from("89504e470d0a1a0a0000000d494844520000000100000001", "hex");
+  const pngBytes = encodeRgbPng(Buffer.from([12, 34, 56, 255]), 1, 1);
   const pdfBytes = buildSyntheticPdf(["Report Page 1", "Report Page 2"]);
 
   const config = parseNotifyConfig(

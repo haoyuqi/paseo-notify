@@ -32,6 +32,7 @@ import {
 import { applyCallerMapping, MappingExecutionError } from "./event-mapper.ts";
 import { EventStore, type InboxFilters, type InboxListQuery, type StoredEvent } from "./event-store.ts";
 import { InboxCoordinator, type InboxSubscriptionTarget } from "./inbox.ts";
+import { createImageValidator, ImageQueueFullError } from "./image-validator.ts";
 import { createPdfRenderer } from "./pdf-renderer.ts";
 import { createRateLimiter } from "./rate-limiter.ts";
 import { ONE_SHOT_FAILED_RETENTION_MS, sweepRetention } from "./retention.ts";
@@ -112,6 +113,7 @@ export async function startRuntime(
   const store = new EventStore(join(directory, "events.sqlite"));
   const inbox = new InboxCoordinator(() => store.inboxCounts());
   const conversations = createConversations();
+  const imageValidator = createImageValidator();
   const pdfRenderer = createPdfRenderer();
   const authenticator = createAuthenticator(config);
   const limits = createRateLimiter();
@@ -229,15 +231,21 @@ export async function startRuntime(
             conversationPrompt = caller.defaults?.prompt ?? null;
           }
 
-          // 8b. Attachment decoding, magic-byte validation, and PDF deep security audit
+          // 8b. Validate every attachment before charging quota or writing any files.
           const decoded = event.attachments.map((file) => ({ file, bytes: decodeAttachment(file) }));
-          if (decoded.some(({ bytes }) => !bytes)) throw new HttpError(400, "Invalid attachment", "invalid_attachment");
           for (const { file, bytes } of decoded) {
-            if (!bytes || file.mime !== "application/pdf") continue;
-            const sha256 = createHash("sha256").update(bytes).digest("hex");
+            if (!bytes) throw new HttpError(400, "Invalid attachment", "invalid_attachment");
             try {
+              if (file.mime !== "application/pdf") {
+                await imageValidator.validate(file.mime, bytes);
+                continue;
+              }
+              const sha256 = createHash("sha256").update(bytes).digest("hex");
               await pdfRenderer.validate(sha256, bytes);
             } catch (error) {
+              if (error instanceof ImageQueueFullError) {
+                throw new HttpError(503, "Image validation temporarily unavailable", "delivery_failed");
+              }
               const message = error instanceof Error ? error.message : "";
               if (message === "PDF renderer is busy") {
                 throw new HttpError(503, "PDF validation temporarily unavailable", "delivery_failed");
@@ -488,7 +496,7 @@ export async function startRuntime(
       await serverHandle?.close();
       await Promise.allSettled(deliveryAttempts.values());
       await conversations.drain();
-      await pdfRenderer.close();
+      await Promise.all([imageValidator.close(), pdfRenderer.close()]);
       store.close();
     },
   };

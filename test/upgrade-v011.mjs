@@ -1,4 +1,5 @@
 // Run with the extracted v0.1.1 server directory as the first argument.
+import { encodeRgbPng } from "../server/png.ts";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -19,7 +20,7 @@ const notifications = { async send() {
   return { status: "sent", notificationId: "fixture" };
 } };
 const path = "/v1/notifications";
-const base64 = Buffer.from("89504e470d0a1a0a0000000d494844520000000100000001", "hex").toString("base64");
+const base64 = encodeRgbPng(Buffer.from([12, 34, 56, 255]), 1, 1).toString("base64");
 const event = {
   source: "job", eventKey: "before", title: "Test", body: "Fixture",
   attachments: [{ name: "test.png", mime: "image/png", base64 }],
