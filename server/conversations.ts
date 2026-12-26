@@ -1,5 +1,6 @@
 import { realpathSync, statSync } from "node:fs";
 import { normalizeConversationLocale } from "../shared/rpc.ts";
+import type { AttachmentReference } from "./conversation-attachments.ts";
 import type { NotifyConfig } from "./config.ts";
 import type { ConversationOverrides } from "./event-input.ts";
 
@@ -80,6 +81,7 @@ type StartOptions = {
 
 export interface ConversationPromptOptions {
   locale?: string;
+  attachments?: readonly AttachmentReference[];
 }
 
 export function buildConversationPrompt(
@@ -108,6 +110,12 @@ export function buildConversationPrompt(
     body: event.body,
   };
   sections.push("", "Untrusted event data:", JSON.stringify(eventData, null, 2));
+  if (options?.attachments?.length) {
+    sections.push("", locale?.startsWith("zh") ? "附件：" : "Attachments:");
+    options.attachments.forEach(({ path, mime }, index) => {
+      sections.push(`${index + 1}. ${JSON.stringify(path)} (${mime})`);
+    });
+  }
   return sections.join("\n");
 }
 
@@ -119,7 +127,7 @@ export function createConversations() {
     config: ResolvedConversationTarget,
     create: (options: StartOptions) => Promise<{ id: string }>,
     save: (id: string) => void,
-    options?: ConversationPromptOptions,
+    options?: { locale?: string; resolveAttachments?: () => Promise<AttachmentReference[]> },
   ): Promise<string> {
     if (event.conversationId) return Promise.resolve(event.conversationId);
     const current = running.get(event.id);
@@ -130,7 +138,10 @@ export function createConversations() {
         idempotencyKey: `paseo-notify:${event.id}`,
         cwd: config.cwd,
         config: { provider: config.provider, modeId: config.modeId, thinkingOptionId: config.thinkingOptionId },
-        prompt: buildConversationPrompt(event, options),
+        prompt: buildConversationPrompt(event, {
+          locale: options?.locale,
+          attachments: await options?.resolveAttachments?.(),
+        }),
       });
       save(agent.id);
       return agent.id;

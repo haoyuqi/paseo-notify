@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer } from "node:net";
@@ -6,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { buildSyntheticPdf } from "./pdf-fixture.ts";
+import { grayJpeg } from "./jpeg-fixture.ts";
 import contribute from "../index.server.ts";
 import { getNotificationTapAction } from "../client/notification-routing.ts";
 import { hashToken } from "../server/auth.ts";
@@ -39,6 +42,7 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   const agentId = "fixture-existing-agent";
   let attempts = 0;
   let providerError = true;
+  let sentImages = false;
   let lastPrompt = "";
   let cleanup: ReturnType<typeof contribute> | undefined;
   const previousHome = process.env.PASEO_HOME;
@@ -84,6 +88,7 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
     enabled: true,
     keys: [{ id: "fix001", tokenHash }],
     policy: {
+      allowAttachments: true,
       conversation: {
         enabled: true,
         allowedProjects: ["reports"],
@@ -118,6 +123,7 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
           agents: {
             async create(options: { cwd: string; config: { provider: string; modeId?: string; thinkingOptionId?: string }; idempotencyKey: string; prompt: string }) {
               attempts++;
+              sentImages ||= "images" in options;
               lastPrompt = options.prompt;
               assert.equal(options.cwd, canonicalProject);
               assert.deepEqual(options.config, { provider: "fixture/model", modeId: "review", thinkingOptionId: "low" });
@@ -160,9 +166,15 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
 
   // The RPC resolves only after runtime startup. Never retry a failed HTTP assertion.
   await invoke(inboxSummaryRpc, {});
+  const original = grayJpeg(1, 1).toString("base64");
+  const report = buildSyntheticPdf(["First", "Second"]).toString("base64");
   const eventId = await submitEvent({
     eventKey: "conversation-fixture", source: "fixture", title: "Test", body: "Synthetic conversation context",
     tags: ["ops"],
+    attachments: [
+      { name: "sample.jpg", mime: "image/jpeg", base64: original },
+      { name: "report.pdf", mime: "application/pdf", base64: report },
+    ],
     clickBehavior: "conversation", conversation: { project: "reports", provider: "fixture/model", modeId: "review", thinkingOptionId: "low" }, occurredAt: "2026-01-01T00:00:00Z",
   });
 
@@ -241,6 +253,19 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   assert.equal(attempts, 0);
   assert.equal((await detail()).conversationId, null);
 
+  // Revoking PDF access prevents sharing the entire set, but leaves text-only access intact.
+  await stop();
+  await writeConfig(fullGlobal, {
+    ...fullCaller, policy: { ...fullCaller.policy, allowedAttachmentTypes: ["image/jpeg"] },
+  });
+  invoke = boot();
+  await assert.rejects(invoke(startConversationRpc, { ...confirmed, includeAttachments: true }), /unavailable/);
+  assert.equal(attempts, 0);
+  await assert.rejects(invoke(startConversationRpc, confirmed), /Could not start the conversation/);
+  assert.equal(sentImages, false);
+  assert.ok(!lastPrompt.includes(directory));
+  assert.doesNotMatch(lastPrompt, /Attachments|附件/);
+
   // Restore fullConfig -> provider failure does not save conversationId
   await stop();
   await writeConfig(fullGlobal, fullCaller);
@@ -248,13 +273,35 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   await assert.rejects(invoke(startConversationRpc, confirmed), /Could not start the conversation/);
   assert.equal((await detail()).conversationId, null);
 
+  // A missing second file must not start an Agent with a partial list.
+  const storedPath = (base64: string) =>
+    join(directory, "attachments", createHash("sha256").update(Buffer.from(base64, "base64")).digest("hex"));
+  const pdfPath = storedPath(report);
+  await rename(pdfPath, pdfPath + ".hidden");
+  try {
+    await assert.rejects(invoke(startConversationRpc, { ...confirmed, includeAttachments: true }), /Could not start the conversation/);
+    assert.equal(attempts, 2);
+    assert.equal((await detail()).conversationId, null);
+  } finally {
+    await rename(pdfPath + ".hidden", pdfPath);
+  }
+
   // Succeed and coalesce concurrent start attempts (forwarding validated locale)
   providerError = false;
   const replies = await Promise.all([
-    invoke(startConversationRpc, { ...confirmed, locale: "zh-CN" }),
-    invoke(startConversationRpc, { ...confirmed, locale: "zh-CN" }),
+    invoke(startConversationRpc, { ...confirmed, locale: "zh-CN", includeAttachments: true }),
+    invoke(startConversationRpc, { ...confirmed, locale: "zh-CN", includeAttachments: true }),
   ]);
-  assert.equal(attempts, 2);
+  assert.equal(attempts, 3);
+  assert.equal(sentImages, false);
+  assert.ok(lastPrompt.endsWith([
+    "}", "", "附件：",
+    `1. ${JSON.stringify(storedPath(original))} (image/jpeg)`,
+    `2. ${JSON.stringify(storedPath(report))} (application/pdf)`,
+  ].join("\n")));
+  assert.ok(!lastPrompt.includes(original) && !lastPrompt.includes(report));
+  assert.ok(!JSON.stringify(replies).includes(directory));
+  assert.doesNotMatch(lastPrompt, /iVBOR|report.pdf|sample.jpg/);
   assert.match(lastPrompt, /Respond in the user's preferred language \(zh-CN\) unless operator instructions specify otherwise\./);
   assert.ok(lastPrompt.indexOf("preferred language (zh-CN)") < lastPrompt.indexOf("Operator instructions:"));
   assert.ok(replies.every((reply) => startConversationRpc.output.parse(reply).conversationId === agentId));
@@ -265,5 +312,5 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   invoke = boot();
   assert.deepEqual(getNotificationTapAction(await detail()), { kind: "open-agent", agentId });
   assert.deepEqual(await invoke(startConversationRpc, confirmed), { eventId, conversationId: agentId, reused: true });
-  assert.equal(attempts, 2);
+  assert.equal(attempts, 3);
 });

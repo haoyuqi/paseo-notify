@@ -190,6 +190,7 @@ export function authorizeStoredEventForRetry(
 export function authorizeConversationStart(
   config: NotifyConfig,
   event: StoredEvent,
+  includeAttachments = false,
 ): ResolvedConversationTarget | undefined {
   if (event.clickBehavior !== "conversation") return undefined;
   const snapshot = event.resolvedConversationTarget;
@@ -205,6 +206,7 @@ export function authorizeConversationStart(
   }
 
   const policy = resolveCallerPolicy(event.ownerId, caller.policy);
+  if (includeAttachments && !areAttachmentsAllowed(policy, event.attachments)) return undefined;
   if (!authorizeResolvedConversationTarget(config, policy, snapshot).ok) return undefined;
 
   return verifyConversationSnapshot(config, snapshot);

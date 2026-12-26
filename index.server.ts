@@ -140,13 +140,13 @@ export default function contribute(server: PluginServerContext) {
     return pdfPageRpc.output.parse(result);
   });
 
-  server.handle(startConversationRpc, async ({ eventId, confirmed, locale }, { paseo }) => {
+  server.handle(startConversationRpc, async ({ eventId, confirmed, includeAttachments, locale }, { paseo }) => {
     const runtime = await started;
     return runtime.startConversation(
       eventId,
       confirmed,
       (options) => paseo.agents.create(options),
-      { locale },
+      { locale, includeAttachments },
     );
   });
 

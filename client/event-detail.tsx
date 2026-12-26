@@ -38,17 +38,26 @@ function ImageAttachmentPreview({
   requestChunk: (input: RpcInput<typeof attachmentChunkRpc>) => Promise<RpcOutput<typeof attachmentChunkRpc>>;
 }) {
   const { t } = useTranslation(notifyMessages);
+  const [aspectRatio, setAspectRatio] = useState(1);
   const [uri, setUri] = useState<string | null>(null);
   const [error, setError] = useState(false);
 
   useEffect(() => {
     let active = true;
     setUri(null);
+    setAspectRatio(1);
     setError(false);
 
     const applyCompletedBase64 = (completed: string) => {
       if (!active) return;
-      setUri(`data:${attachment.mime};base64,${completed}`);
+      const source = `data:${attachment.mime};base64,${completed}`;
+      setUri(source);
+      // Some hosts omit intrinsic dimensions from the image load event.
+      if (typeof Image.getSize === "function") {
+        Image.getSize(source, (width, height) => {
+          if (active && width > 0 && height > 0) setAspectRatio(width / height);
+        }, () => { /* The rendered image handles load errors. */ });
+      }
     };
 
     void (async () => {
@@ -147,10 +156,16 @@ function ImageAttachmentPreview({
         <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{t("imageError")}</Text>
       ) : uri ? (
         <Image
+          testID={`image-preview-${index}`}
           accessibilityLabel={`Preview of ${attachment.name}`}
           source={{ uri }}
           resizeMode="contain"
-          style={{ width: "100%", height: 280, backgroundColor: colors.surface1, borderRadius: 8 }}
+          onLoad={({ nativeEvent }) => {
+            const { width, height } = nativeEvent?.source ?? {};
+            if (width > 0 && height > 0) setAspectRatio(width / height);
+          }}
+          onError={() => setError(true)}
+          style={{ width: "100%", aspectRatio, borderRadius: 8 }}
         />
       ) : (
         <Text style={{ color: colors.foregroundMuted }}>{t("imageLoading")}</Text>
@@ -213,6 +228,7 @@ export function EventDetailView({
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(Boolean(eventId));
+  const [shareAttachments, setShareAttachments] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [starting, setStarting] = useState(false);
   const startingRef = useRef(false);
@@ -406,6 +422,7 @@ export function EventDetailView({
       const result = await startConversation({
         eventId: targetEventId,
         confirmed: true,
+        ...(shareAttachments && visibleDetail.attachments.length ? { includeAttachments: true as const } : {}),
         ...(preferredLocale ? { locale: preferredLocale } : {}),
       });
       if (mountedRef.current && latestEventId.current === targetEventId) {
@@ -622,6 +639,19 @@ export function EventDetailView({
                   <Text style={{ ...styles.muted, fontSize: 14, lineHeight: 22, marginTop: 8 }}>
                     {t("confirmConversationBody")}
                   </Text>
+                  {visibleDetail.attachments.length > 0 && (
+                    <Pressable
+                      accessibilityRole="checkbox"
+                      accessibilityLabel={t("shareAttachments")}
+                      accessibilityState={{ checked: shareAttachments }}
+                      aria-checked={shareAttachments}
+                      onPress={() => setShareAttachments((value) => !value)}
+                      style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 12 }}
+                    >
+                      <Text style={styles.outlineButtonText}>{shareAttachments ? "☑" : "☐"}</Text>
+                      <Text style={[styles.text, { flex: 1 }]}>{t("shareAttachments")}</Text>
+                    </Pressable>
+                  )}
                   <View style={styles.actionRow}>
                     <Pressable
                       accessibilityRole="button"
@@ -663,7 +693,10 @@ export function EventDetailView({
                     pressed && { backgroundColor: theme.colors.surface1 },
                     starting && { opacity: 0.5 },
                   ]}
-                  onPress={() => setConfirming(true)}
+                  onPress={() => {
+                    setShareAttachments(false);
+                    setConfirming(true);
+                  }}
                 >
                   <Text style={styles.outlineButtonText}>
                     {starting ? t("startingConversation") : t("startConversation")}

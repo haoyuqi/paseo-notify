@@ -212,6 +212,7 @@ export const startConversationRpc = defineRpc({
   input: z.strictObject({
     eventId,
     confirmed: z.literal(true),
+    includeAttachments: z.literal(true).optional(),
     locale: conversationLocaleSchema.optional(),
   }),
   output: z.strictObject({
