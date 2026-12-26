@@ -191,7 +191,7 @@ export function authorizeConversationStart(
   config: NotifyConfig,
   event: StoredEvent,
   includeAttachments = false,
-): ResolvedConversationTarget | undefined {
+): ResolvedConversationTarget | "attachments_unavailable" | undefined {
   if (event.clickBehavior !== "conversation") return undefined;
   const snapshot = event.resolvedConversationTarget;
   if (!snapshot) return undefined;
@@ -208,10 +208,12 @@ export function authorizeConversationStart(
   }
 
   const policy = resolveCallerPolicy(event.ownerId, caller.policy);
-  if (includeAttachments && !areAttachmentsAllowed(policy, event.attachments)) return undefined;
   if (!authorizeResolvedConversationTarget(config, policy, snapshot).ok) return undefined;
-
-  return verifyConversationSnapshot(config, snapshot);
+  const target = verifyConversationSnapshot(config, snapshot);
+  if (target && includeAttachments && !areAttachmentsAllowed(policy, event.attachments)) {
+    return "attachments_unavailable";
+  }
+  return target;
 }
 
 /** Compute effective sensitivity: monotonic upgrade, caller can never lower server policy. */

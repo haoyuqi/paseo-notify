@@ -119,7 +119,7 @@ export function buildConversationPrompt(
   };
   sections.push("", "Untrusted event data:", JSON.stringify(eventData, null, 2));
   if (options?.attachments?.length) {
-    sections.push("", locale?.startsWith("zh") ? "附件：" : "Attachments:");
+    sections.push("", "Attachments:");
     options.attachments.forEach(({ path, mime }, index) => {
       sections.push(`${index + 1}. ${JSON.stringify(path)} (${mime})`);
     });

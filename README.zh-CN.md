@@ -51,7 +51,7 @@
 
 ## 快速开始
 
-以下命令用于首次安装，请在同一终端中运行。已有配置时请勿覆盖，升级请看[迁移指南](docs/guide.zh-CN.md#从-v01x-迁移)。
+以下命令用于首次安装，请在同一终端中运行。请勿覆盖已有配置。升级前请查看 [v0.5.3 默认提示词变更](docs/guide.zh-CN.md#从-v053-升级)或 [v0.1.x 迁移指南](docs/guide.zh-CN.md#从-v01x-迁移)。
 
 1. 创建私密状态目录和 `callers/` 目录，写入全局 `config.json`（`schemaVersion: 2`），生成调用方 Token（`pn_<keyId>.<secret>`）并将 SHA-256 哈希写入 `callers/backup-job.json`：
 

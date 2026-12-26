@@ -165,7 +165,7 @@ function ImageAttachmentPreview({
             if (width > 0 && height > 0) setAspectRatio(width / height);
           }}
           onError={() => setError(true)}
-          style={{ width: "100%", aspectRatio, borderRadius: 8 }}
+          style={{ width: "100%", aspectRatio, maxHeight: 560, borderRadius: 8 }}
         />
       ) : (
         <Text style={{ color: colors.foregroundMuted }}>{t("imageLoading")}</Text>
@@ -426,6 +426,10 @@ export function EventDetailView({
         ...(preferredLocale ? { locale: preferredLocale } : {}),
       });
       if (mountedRef.current && latestEventId.current === targetEventId) {
+        if ("error" in result) {
+          setError(t("attachmentSharingError"));
+          return;
+        }
         setDetail((current) =>
           current && current.id === targetEventId
             ? { ...current, conversationId: result.conversationId }

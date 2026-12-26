@@ -511,8 +511,11 @@ test("filters, debounced search, pagination, live updates, and host reset work t
   assert.equal(listCalls.at(-1)?.filter, "unread");
 });
 
-test("sharing attachment paths requires fresh consent after cancel", async (t) => {
-  const start = t.mock.fn(async (_input: unknown) => ({ conversationId: "linked" }));
+test("attachment sharing requires fresh consent after cancel or failed verification", async (t) => {
+  const start = t.mock.fn(async (input: unknown) =>
+    input && typeof input === "object" && "includeAttachments" in input
+      ? { error: "attachments_unavailable" }
+      : { conversationId: "linked" });
   handlers.set("event.detail-v2", async () => ({
     ok: true,
     event: {
@@ -542,6 +545,12 @@ test("sharing attachment paths requires fresh consent after cancel", async (t) =
   assert.deepEqual(start.mock.calls[0].arguments, [{
     eventId: event.id, confirmed: true, locale: "en", includeAttachments: true,
   }]);
+  assert.match(JSON.stringify(tree.toJSON()), /Attachments could not be shared/);
+  await press("Start conversation");
+  assert.equal(checkbox().props.accessibilityState.checked, false);
+  await press("Confirm and start");
+  assert.deepEqual(start.mock.calls[1].arguments, [{ eventId: event.id, confirmed: true, locale: "en" }]);
+  assert.doesNotMatch(JSON.stringify(tree.toJSON()), /Attachments could not be shared/);
 });
 
 test("details require explicit confirmation before sharing with an agent and support back navigation", async (t) => {
@@ -855,9 +864,10 @@ test("inline attachments render images directly and render unified multi-page PD
   assert.equal(mobileTree.root.findAllByProps({ testID: "pdf-preview-1" }).length, 0);
 
   const image = mobileTree.root.findByProps({ testID: "image-preview-0" });
-  for (const [width, height] of [[960, 540], [480, 720]]) {
+  for (const [width, height] of [[960, 540], [480, 720], [1, 4096]]) {
     await act(async () => image.props.onLoad({ nativeEvent: { source: { width, height } } }));
     assert.equal(image.props.style.aspectRatio, width / height);
+    assert.equal(image.props.style.maxHeight, 560);
     assert.equal(image.props.style.backgroundColor, undefined);
     assert.equal(image.props.style.height, undefined);
     assert.equal(image.props.resizeMode, "contain");
