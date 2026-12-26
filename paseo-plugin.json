@@ -1,39 +1,38 @@
 {
   "id": "paseo-notify",
   "name": "Paseo Notify",
-  "description": "A self-hosted Paseo inbox for private HTTP alerts. Review notifications on your phone or desktop and start an Agent after confirmation.",
+  "description": "Review server alerts in a self-hosted Paseo Inbox on your phone or desktop. Start an Agent investigation only after confirmation.",
   "icon": "assets/icon.png",
   "media": [
     "assets/promo-inbox-hero.jpg",
     "assets/promo-mobile-recovery.jpg",
     "assets/promo-agent-triage.jpg",
-    "assets/promo-inbox-features.jpg",
-    "assets/promo-architecture.jpg"
+    "assets/promo-inbox-features.jpg"
   ],
   "translations": {
     "ar": {
-      "description": "صندوق وارد ذاتي الاستضافة في Paseo لتنبيهات HTTP الخاصة. راجع التنبيهات على الهاتف أو الكمبيوتر وابدأ محادثة مع Agent بعد التأكيد."
+      "description": "راجع تنبيهات الخوادم من هاتفك أو حاسوبك في صندوق وارد Paseo المستضاف على خادمك. لا يبدأ Agent التحقيق إلا بعد موافقتك."
     },
     "es": {
-      "description": "Bandeja de entrada autoalojada de Paseo para alertas HTTP privadas. Revisa los avisos en el móvil o el escritorio y confirma para iniciar un Agent."
+      "description": "Revisa alertas de tus servidores en la bandeja de Paseo alojada por ti, desde el móvil o el ordenador. El Agent solo se inicia cuando confirmas."
     },
     "fr": {
-      "description": "Boîte de réception auto-hébergée de Paseo pour les alertes HTTP privées. Consultez-les sur mobile ou ordinateur et confirmez pour lancer un Agent."
+      "description": "Consultez les alertes de vos serveurs dans votre boîte de réception Paseo auto-hébergée, sur mobile ou ordinateur. L’Agent démarre après confirmation."
     },
     "ja": {
-      "description": "プライベート HTTP 通知を受け取る Paseo のセルフホスト型受信トレイ。スマートフォンやデスクトップで通知を確認し、承認後に Agent を起動できます。"
+      "description": "自分で運用する Paseo の受信箱で、サーバーの通知をスマホやパソコンから確認。Agent による調査は承認後に始まります。"
     },
     "ko": {
-      "description": "비공개 HTTP 알림을 받는 Paseo 자체 호스팅 받은편지함입니다. 휴대폰이나 데스크톱에서 알림을 검토한 뒤 확인을 거쳐 Agent를 시작할 수 있습니다."
+      "description": "직접 호스팅하는 Paseo 받은편지함에서 휴대폰이나 컴퓨터로 서버 알림을 확인하세요. Agent는 사용자가 승인한 후에 조사를 시작합니다."
     },
     "pt-BR": {
-      "description": "Caixa de entrada do Paseo em seu servidor para alertas HTTP privados. Veja os alertas no celular ou computador e confirme para iniciar um Agent."
+      "description": "Confira alertas de servidores na caixa de entrada do Paseo hospedada por você, no celular ou computador. O Agent só inicia a investigação após sua confirmação."
     },
     "ru": {
-      "description": "Входящие Paseo на вашем сервере для приватных HTTP-оповещений. Просматривайте их на телефоне или компьютере и запускайте Agent после подтверждения."
+      "description": "Просматривайте серверные уведомления в разделе «Входящие» на своём сервере Paseo с телефона или компьютера. Agent начнёт проверку после подтверждения."
     },
     "zh-CN": {
-      "description": "Paseo 自托管通知收件箱，支持私网 HTTP 接入和静默投递。在手机或桌面查看告警，确认后再启动 Agent 排查。"
+      "description": "在手机和电脑上用 Paseo 自托管收件箱查看服务器告警。确认后再启动 Agent 排查。"
     }
   },
   "build": [

@@ -6,7 +6,7 @@
 
 ## Documentation updates
 
-- [ ] Updated the relevant code map, standards, or README. Record N/A with a reason where applicable.
+- [ ] Updated affected guides, READMEs, catalog descriptions and developer docs across applicable languages. Record N/A with a reason where applicable.
 
 ## Verification
 
@@ -18,5 +18,5 @@
 
 - [ ] Logs and fixtures use sanitized data.
 - [ ] Submission authorization and event ownership checks cover affected paths.
-- [ ] Push payloads contain only the intended title, short summary, and notification ID.
+- [ ] Sensitive pushes use generic previews. Silent events skip push delivery.
 - [ ] Changes to submission retries, conversation reuse, or restart recovery are verified where applicable.
