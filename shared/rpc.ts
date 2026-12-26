@@ -215,11 +215,14 @@ export const startConversationRpc = defineRpc({
     includeAttachments: z.literal(true).optional(),
     locale: conversationLocaleSchema.optional(),
   }),
-  output: z.strictObject({
-    eventId,
-    conversationId: z.string().min(1),
-    reused: z.boolean(),
-  }),
+  output: z.union([
+    z.strictObject({
+      eventId,
+      conversationId: z.string().min(1),
+      reused: z.boolean(),
+    }),
+    z.strictObject({ error: z.literal("attachments_unavailable") }),
+  ]),
 });
 
 export const attachmentChunkRpc = defineRpc({

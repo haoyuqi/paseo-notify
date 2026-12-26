@@ -51,7 +51,7 @@ Send alerts from scheduled jobs, backup scripts and internal webhooks to [Paseo]
 
 ## Quick Start
 
-Run these commands in one shell for a fresh installation. Preserve existing configuration when [upgrading](docs/guide.md#migrating-from-v01x).
+Run these commands in one shell for a fresh installation. Keep existing configuration when upgrading. Review [changes to default prompts since v0.5.3](docs/guide.md#upgrading-from-v053) or the [v0.1.x migration guide](docs/guide.md#migrating-from-v01x).
 
 1. Create the owner-only state directory and `callers/` directory, write `config.json` (`schemaVersion: 2`), generate a structured caller token (`pn_<keyId>.<secret>`), and store only its SHA-256 hash in `callers/backup-job.json`:
 

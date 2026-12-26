@@ -9,10 +9,7 @@
   ],
   "policy": {
     "allowedSources": ["shell-health"],
-    "maxSeverity": "critical",
-    "conversation": {
-      "enabled": true
-    }
+    "maxSeverity": "warning"
   },
   "defaults": {
     "source": "shell-health",

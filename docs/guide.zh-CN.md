@@ -40,7 +40,7 @@
 
 ### 预览与隐私边界
 
-- PNG 和 JPEG 在独立工作线程中校验，每边最多 4096 像素，单个文件最多 4 MiB。损坏或尾部带附加数据的文件会被拒绝。存储和预览均使用原图，包含可能存在的 EXIF 定位信息。预览按可用宽度等比例显示。
+- PNG 和 JPEG 在独立工作线程中校验，每边最多 4096 像素，单个文件最多 4 MiB。损坏或尾部带附加数据的文件会被拒绝。存储和预览均使用原图，包含可能存在的 EXIF 定位信息。预览在可用宽度内等比例显示，高度最多为 560 个逻辑像素。
 - **按类型校验**：包含未授权类型的请求会被拒绝（`403 forbidden_attachment`），失败事件重试时也会按最新策略重新校验。
 - **PDF 入库前预检**：PDF 附件在写入磁盘和扣除投递配额前会先经过服务端安全检查，损坏、加密、超页/超大尺寸或包含脚本、动作、内嵌内容等高危特性的 PDF 会直接拒绝（`400 invalid_attachment`）。
 - **按需多端预览**：通知详情页中的 PDF 附件默认折叠，打开通知不会触发额外渲染。点击后可在单页卡片内翻页查看，或进入全屏多页缩放阅读，桌面端、Web、iOS 与 Android 体验一致；原始 PDF 文件始终留在主机，不会下发给客户端。
@@ -68,9 +68,9 @@
 ### 安全与复用机制
 
 - **显式确认**：打开通知，在正文下方点「启动 Agent 对话」。阅读下方的提示后，点「确认并启动」才会将事件内容发送给所选模型提供方。点「取消」可继续查看详情，不会发送事件内容。
-- 首次启动时可选择将附件路径提供给 Agent，默认关闭。插件只在初始消息中附上文件在主机上的绝对路径和 MIME 类型，不附带文件内容。模型提供方可能在会话历史中保留路径。Agent 可通过有权限的工具按需读取文件，工作区隔离或附件过期可能导致无法读取。分享不会复制文件或延长保留期。文件丢失、被修改或权限撤销时，可取消勾选后重试。
+- 首次启动时可选择将附件路径提供给 Agent，默认关闭。插件只在初始消息中附上文件在主机上的绝对路径和 MIME 类型，不附带文件内容。模型提供方可能在会话历史中保留路径。Agent 可通过有权限的工具按需读取文件，工作区隔离或附件过期可能导致无法读取。分享不会复制文件或延长保留期。文件丢失、被修改或权限撤销时，客户端会提示你重试。重新打开确认框后，保持附件共享未勾选即可。
 - **跨设备复用**：在手机或桌面端打开同一条通知，点「打开关联对话」即可继续之前的会话。
-- **回复语言随界面适配**：首次确认启动会话时，客户端会附带当前 Paseo 界面语言（覆盖 Paseo 官方 9 种语言及标准 BCP-47 标签），让 Agent 默认使用对应语言回复；若生效的提示词 另有明确要求，仍以服务端指引为准。
+- **回复语言随界面适配**：首次确认启动会话时，客户端会附带当前 Paseo 界面语言（覆盖 Paseo 官方 9 种语言及标准 BCP-47 标签），让 Agent 默认使用对应语言回复；若生效的提示词另有明确要求，则按该提示词指定的语言回复。
 - 会话只使用一份提示词，优先顺序为已授权的请求 `prompt` → 调用方 `defaults.prompt` → 插件内置提示词。未开启 `policy.conversation.allowPrompt` 时，标准会话请求传入有效的 `prompt` 会返回 403。
 - 提交时保存实际使用的提示词和会话目标。首次创建 Agent 前会重新校验调用方、策略、目录和提示词来源。关闭权限会阻止自定义提示词事件重试和首次启动。修改或删除默认提示词只会阻止使用该默认值的旧事件首次启动。已有会话仍可打开。
 
@@ -124,7 +124,7 @@ $PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
 | `policy.allowSilentCritical` | `boolean` | `false` | 允许静默投递 `critical` 通知，否则返回 403。 |
 | `policy.requireSensitive` | `boolean` | `false` | 强制所有上报与失败重试升级为 `sensitive: true`。建议第三方 Webhook 均设为 `true`。 |
 | `policy.conversation` | `object` | `{ enabled: false }` | `{ enabled, allowPrompt?, allowedProjects?, allowedModels?, allowedModeIds? }`。 |
-| `policy.conversation.allowPrompt` | `boolean` | `false` | 仅限可信调用方，需开启会话权限。先阅读 [Agent 会话](#agent-会话)中的注入风险。 |
+| `policy.conversation.allowPrompt` | `boolean` | `false` | 仅限可信调用方，需开启会话权限。`allowPrompt: true` 与 `mapping` 同时配置会导致校验失败。使用映射的 Webhook 可通过 `defaults.prompt` 指定提示词。先阅读 [Agent 会话](#agent-会话)中的注入风险。 |
 | `defaults.source` | `string` | `callerId` | 默认 `source`，必须位于 `policy.allowedSources` 中。 |
 | `defaults.severity` | `string` | `"info"` | 默认严重级别，不得超过 `policy.maxSeverity`。 |
 | `defaults.silent` | `boolean` | `false` | 标准和映射事件的静默投递默认值。标准请求可显式覆盖。 |
@@ -249,7 +249,7 @@ B64="$(base64 -w 0 report.png)" # macOS：base64 -i report.png | tr -d '\n'
 | `429` | `ingress_rate_limited` | 触发预认证 IP 失败限流或并发读体上限。 |
 | `429` | `caller_rate_limited` / `global_rate_limited` / `paseo_rate_limited` | 触发调用方、插件全局或 Paseo 投递限流。 |
 | `503` | `storage_capacity_reached` | 未接受（`failed`）积压达到上限（显式键事件：单调用方 200 / 全局 1,000；结果未知的一次性事件：在先回收过期一次性记录后，单调用方 50 / 全局 200）。已有显式键失败事件仍可显式重试。 |
-| `503` | `delivery_failed` | 与 Paseo daemon 通信发生传输异常（无法断言未送达，下游可能已接受但确认丢失），或 图片或 PDF 暂时无法校验（发生在落盘与扣除配额前）。显式键调用方可沿用原 `eventKey` 重试；传输异常后省略 `eventKey` 重新提交可能产生重复推送。 |
+| `503` | `delivery_failed` | 与 Paseo daemon 通信发生传输异常（无法断言未送达，下游可能已接受但确认丢失），或者图片或 PDF 暂时无法校验（发生在落盘与扣除配额前）。显式键调用方可沿用原 `eventKey` 重试；传输异常后省略 `eventKey` 重新提交可能产生重复推送。 |
 
 ## 远程与跨机接入
 
@@ -292,6 +292,12 @@ EOF
 
 - 将 `callers/<callerId>.json` 中的 `"enabled"` 设为 `false` 并重载，会立即拒绝该调用方的所有 HTTP 认证请求，并禁止为其历史事件首次创建 Agent（已有会话仍可打开）。
 - 文件名主干 `<callerId>` 是 SQLite 中持久的事件归属身份，切勿将已删除的 `<callerId>` 复用给其他服务。
+
+## 从 v0.5.3 升级
+
+**升级前请逐一检查配置了 `defaults.prompt` 的调用方。** v0.5.3 会把这些提示词追加在内置安全指令之后。现在，即使未开启 `allowPrompt`，配置的提示词也会完全替换内置指令。如需沿用内置指令，请移除默认提示词。若保留自定义指令，请明确要求 Agent 将事件内容和附件视为不可信数据，先做只读检查，变更系统或执行外部操作前必须获得授权。可参考[备份排查示例](../examples/callers/backup-conversation.json)。
+
+这项变更也影响历史通知首次启动会话。修改或移除默认提示词后，保存了旧提示词的通知将无法首次启动会话。请使用新的事件键重新提交通知，以应用更新后的指令。已关联的会话仍可继续使用。
 
 ## 从 v0.1.x 迁移
 

@@ -40,7 +40,7 @@ Attachments are disabled for every caller by default. To let a caller attach PNG
 
 ### Behavior & Privacy Guarantees
 
-- PNG and JPEG uploads are validated in an isolated worker (4096 pixels per side, 4 MiB per file). Invalid files and files with trailing data are rejected. Storage and previews use the original bytes, including any EXIF location metadata. Previews fit the available width and preserve the original aspect ratio.
+- PNG and JPEG uploads are validated in an isolated worker (4096 pixels per side, 4 MiB per file). Invalid files and files with trailing data are rejected. Storage and previews use the original bytes, including any EXIF location metadata. Previews preserve the original aspect ratio and fit within the available width and a height of 560 logical pixels.
 - **Per-type enforcement**: Submissions containing disallowed MIME types are rejected (`403 forbidden_attachment`), including when retrying previously failed events.
 - **Pre-storage PDF checks**: PDF attachments are validated on the server before being saved or charged against delivery quota; malformed, encrypted, oversized, or active/scripted/embedded-content PDFs are rejected (`400 invalid_attachment`).
 - **On-demand multi-platform preview**: On the detail screen, PDF attachments start collapsed so opening a notification does not trigger unnecessary rendering. Select a PDF card to preview pages one at a time with Previous/Next controls, or open the fullscreen multi-page viewer with zoom on desktop, web, iOS, and Android. Raw PDF files stay on your host and are never sent to clients.
@@ -68,7 +68,7 @@ Notifications open the **Notification Details** screen by default (`clickBehavio
 ### Safety & Reuse Guarantees
 
 - **Explicit confirmation**: Open the notification and select **Start conversation** below the message. Review the inline prompt and choose **Confirm and start** to share the event with the selected model provider. **Cancel** keeps the details open without sharing the event.
-- When starting a conversation, you can share attachment paths with the Agent. This is off by default. The initial prompt includes each file’s absolute host path and MIME type. The plugin sends no file contents. The model provider may retain these paths in conversation history, and the Agent may read the files if its tools have access to the host directory. Access can fail if the workspace is isolated or the files have expired. Sharing creates no copies and does not extend retention. If a file is missing, altered or no longer permitted, retry without sharing paths.
+- When starting a conversation, you can share attachment paths with the Agent. This is off by default. The initial prompt includes each file’s absolute host path and MIME type. The plugin sends no file contents. The model provider may retain these paths in conversation history, and the Agent may read the files if its tools have access to the host directory. Access can fail if the workspace is isolated or the files have expired. Sharing creates no copies and does not extend retention. If a file is missing, altered or no longer permitted, the client suggests retrying without sharing paths. Reopen the confirmation and leave sharing unchecked.
 - **Cross-device reuse**: Open the same notification on your phone or desktop and select **Open conversation** to continue the existing conversation.
 - **Client language adaptation**: When starting a new conversation, the client forwards its active Paseo interface locale (all 9 official Paseo languages and standard BCP-47 tags) so the Agent replies in that language by default unless the effective prompt specifies otherwise.
 - Each conversation uses one prompt, in order of precedence from an authorized request `prompt` to the caller’s `defaults.prompt` to the built-in prompt. Standard conversation requests with a valid `prompt` receive 403 unless `policy.conversation.allowPrompt` is enabled.
@@ -124,7 +124,7 @@ The filename stem `<callerId>` (lowercase `.json` required; matches `^[a-zA-Z0-9
 | `policy.allowSilentCritical` | `boolean` | `false` | Permit silent `critical` notifications. Otherwise these return 403. |
 | `policy.requireSensitive` | `boolean` | `false` | Forces `sensitive: true` on all submissions and failed-event retries (monotonic upgrade). Recommended `true` for third-party webhooks. |
 | `policy.conversation` | `object` | `{ enabled: false }` | `{ enabled, allowPrompt?, allowedProjects?, allowedModels?, allowedModeIds? }`. |
-| `policy.conversation.allowPrompt` | `boolean` | `false` | Allow a trusted caller to override the default prompt. Requires conversation access. Review the injection warning in [Agent conversations](#agent-conversations). |
+| `policy.conversation.allowPrompt` | `boolean` | `false` | Allow a trusted caller to override the default prompt. Requires conversation access. Combining `allowPrompt: true` with `mapping` fails configuration validation. Use `defaults.prompt` for mapped webhooks. Review the injection warning in [Agent conversations](#agent-conversations). |
 | `defaults.source` | `string` | `callerId` | Default `source` when omitted by request or mapping. Must be in `policy.allowedSources`. |
 | `defaults.severity` | `string` | `"info"` | Default `severity`. Must not exceed `policy.maxSeverity`. |
 | `defaults.silent` | `boolean` | `false` | Default for standard and mapped events. Explicit standard request values override this. |
@@ -292,6 +292,12 @@ Each caller file supports `0`–`5` entries in `keys[]`, with optional `expiresA
 
 - Set `"enabled": false` in `callers/<callerId>.json` and reload to immediately reject all HTTP auth requests and block first-time Agent creation for that caller's events (existing conversations remain openable).
 - `<callerId>` (the filename stem) is the persistent event ownership identity in SQLite. Never recycle a deleted `<callerId>` for a different service.
+
+## Upgrading from v0.5.3
+
+**Review every caller with `defaults.prompt` before upgrading.** In v0.5.3 the plugin appended these instructions to its built-in safeguards. A configured prompt now replaces them completely, even when `allowPrompt` is off. Remove the default to use the built-in instructions, or explicitly treat event data and attachments as untrusted, start with read-only checks and require authorization before changes or external actions. See the [backup example](../examples/callers/backup-conversation.json).
+
+This change also affects older notifications when starting their first conversation. Changing or removing a saved default blocks the first start for events that captured the old text. Submit a new event with a fresh event key to use the updated instructions. Already linked conversations remain available.
 
 ## Migrating from v0.1.x
 

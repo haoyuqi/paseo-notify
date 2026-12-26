@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -7,6 +7,26 @@ import { loadConfig } from "../server/config.ts";
 import { applyCallerMapping, MappingExecutionError } from "../server/event-mapper.ts";
 
 const examplesDir = resolve(import.meta.dirname, "..", "examples");
+
+test("non-conversation examples load without a default Agent target", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "notify-examples-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const callersDir = join(dir, "callers");
+  mkdirSync(callersDir, { mode: 0o700 });
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ schemaVersion: 2 }), { mode: 0o600 });
+  const ids = ["airflow", "jenkins", "restic", "shell", "uptime-kuma", "backup-job", "generic-webhook"];
+  for (const id of ids) {
+    const file = join(callersDir, `${id}.json`);
+    copyFileSync(join(examplesDir, "callers", `${id}.json`), file);
+    chmodSync(file, 0o600);
+  }
+  const { callers } = loadConfig(dir);
+  for (const id of ids) {
+    assert.ok(callers[id]);
+    assert.ok(!callers[id].policy?.conversation?.enabled);
+  }
+  assert.equal(callers.shell.policy?.maxSeverity, "warning");
+});
 
 test("all example config and caller files load cleanly under schemaVersion 2", () => {
   const dir = mkdtempSync(join(tmpdir(), "paseo-notify-examples-"));

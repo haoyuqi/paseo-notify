@@ -102,6 +102,8 @@ function parseCallerSubmission(
   return { event: canonical.data, explicitEventKey: withDefaults.explicitEventKey };
 }
 
+class AttachmentVerificationError extends Error {}
+
 export async function startRuntime(
   directory: string,
   config: NotifyConfig,
@@ -438,7 +440,10 @@ export async function startRuntime(
       confirmed: boolean,
       createAgent: Parameters<typeof conversations.start>[2],
       options?: { locale?: string; includeAttachments?: boolean },
-    ): Promise<{ eventId: string; conversationId: string; reused: boolean }> {
+    ): Promise<
+      | { eventId: string; conversationId: string; reused: boolean }
+      | { error: "attachments_unavailable" }
+    > {
       if (confirmed !== true) throw new Error("Conversation requires user confirmation");
       const event = store.getById(eventId);
       if (!event) throw new Error("Notification not found");
@@ -446,6 +451,7 @@ export async function startRuntime(
 
       const includeAttachments = options?.includeAttachments === true && event.attachments.length > 0;
       const target = authorizeConversationStart(config, event, includeAttachments);
+      if (target === "attachments_unavailable") return { error: target };
       if (!target) throw new Error("Conversation workspace or model is unavailable");
 
       try {
@@ -460,12 +466,17 @@ export async function startRuntime(
           {
             locale: options?.locale,
             resolveAttachments: includeAttachments
-              ? () => prepareAttachmentPaths(attachmentDirectory, event.attachments)
+              ? () => prepareAttachmentPaths(attachmentDirectory, event.attachments).catch(() => {
+                  throw new AttachmentVerificationError();
+                })
               : undefined,
           },
         );
         return { eventId, conversationId, reused: false };
-      } catch {
+      } catch (error) {
+        if (includeAttachments && error instanceof AttachmentVerificationError) {
+          return { error: "attachments_unavailable" };
+        }
         throw new Error("Could not start the conversation");
       }
     },

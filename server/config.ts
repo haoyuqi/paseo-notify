@@ -495,10 +495,10 @@ export function parseNotifyConfig(
 
     const conv = policy?.conversation;
     if (conv) {
+      if (conv.allowPrompt && (!conv.enabled || caller.mapping)) {
+        issues.push({ code: "CONFIG_INVALID_POLICY", path: `${callerPath}.policy.conversation.allowPrompt` });
+      }
       if (!conv.enabled) {
-        if (conv.allowPrompt) {
-          issues.push({ code: "CONFIG_INVALID_POLICY", path: `${callerPath}.policy.conversation.allowPrompt` });
-        }
         if (conv.allowedProjects !== undefined) {
           issues.push({ code: "CONFIG_INVALID_POLICY", path: `${callerPath}.policy.conversation.allowedProjects` });
         }

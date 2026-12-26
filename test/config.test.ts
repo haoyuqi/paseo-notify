@@ -184,6 +184,16 @@ test("validates conversation policy, defaults, and mapping cross-references at s
   assert.equal(ok.callers.ops?.policy?.conversation?.enabled, true);
   assert.ok(ok.callers.ops?.compiledMapping);
 
+  const invalidMapping = expectConfigError(() => parseNotifyConfig(baseGlobal, {
+    ops: {
+      schemaVersion: 2,
+      keys: [{ id: "keyA01", tokenHash: hashA }],
+      policy: { conversation: { enabled: true, allowPrompt: true } },
+      mapping: { title: { path: "title" }, body: { path: "body" } },
+    },
+  }), "CONFIG_INVALID_POLICY");
+  assert.equal(invalidMapping.issues[0].path, "callers[0].policy.conversation.allowPrompt");
+
   // Fallback source (callerId) not in allowedSources fails startup
   expectConfigError(() => parseNotifyConfig(baseGlobal, {
     grafana: {

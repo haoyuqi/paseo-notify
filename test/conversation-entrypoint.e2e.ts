@@ -255,24 +255,25 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   assert.equal(attempts, 0);
   assert.equal((await detail()).conversationId, null);
 
+  const sharingError = startConversationRpc.output.parse({ error: "attachments_unavailable" });
   // Revoking PDF access prevents sharing the entire set, but leaves text-only access intact.
   await stop();
   await writeConfig(fullGlobal, {
     ...fullCaller, policy: { ...fullCaller.policy, allowedAttachmentTypes: ["image/jpeg"] },
   });
   invoke = boot();
-  await assert.rejects(invoke(startConversationRpc, { ...confirmed, includeAttachments: true }), /unavailable/);
+  assert.deepEqual(await invoke(startConversationRpc, { ...confirmed, includeAttachments: true }), sharingError);
   assert.equal(attempts, 0);
   await assert.rejects(invoke(startConversationRpc, confirmed), /Could not start the conversation/);
   assert.equal(sentImages, false);
   assert.ok(!lastPrompt.includes(directory));
   assert.doesNotMatch(lastPrompt, /Attachments|附件/);
 
-  // Restore fullConfig -> provider failure does not save conversationId
+  // A provider failure with valid attachments must remain a generic start error.
   await stop();
   await writeConfig(fullGlobal, fullCaller);
   invoke = boot();
-  await assert.rejects(invoke(startConversationRpc, confirmed), /Could not start the conversation/);
+  await assert.rejects(invoke(startConversationRpc, { ...confirmed, includeAttachments: true }), /Could not start the conversation/);
   assert.equal((await detail()).conversationId, null);
 
   // A missing second file must not start an Agent with a partial list.
@@ -281,7 +282,7 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   const pdfPath = storedPath(report);
   await rename(pdfPath, pdfPath + ".hidden");
   try {
-    await assert.rejects(invoke(startConversationRpc, { ...confirmed, includeAttachments: true }), /Could not start the conversation/);
+    assert.deepEqual(await invoke(startConversationRpc, { ...confirmed, includeAttachments: true }), sharingError);
     assert.equal(attempts, 2);
     assert.equal((await detail()).conversationId, null);
   } finally {
@@ -297,7 +298,7 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   assert.equal(attempts, 3);
   assert.equal(sentImages, false);
   assert.ok(lastPrompt.endsWith([
-    "}", "", "附件：",
+    "}", "", "Attachments:",
     `1. ${JSON.stringify(storedPath(original))} (image/jpeg)`,
     `2. ${JSON.stringify(storedPath(report))} (application/pdf)`,
   ].join("\n")));
@@ -308,7 +309,10 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   assert.match(lastPrompt, /Operator instructions:\nInspect recent report logs first\./);
   assert.match(lastPrompt, /Respond in the user's preferred language \(zh-CN\) unless operator instructions specify otherwise\./);
   assert.ok(lastPrompt.indexOf("Operator instructions:") < lastPrompt.indexOf("preferred language (zh-CN)"));
-  assert.ok(replies.every((reply) => startConversationRpc.output.parse(reply).conversationId === agentId));
+  for (const reply of replies) {
+    const parsed = startConversationRpc.output.parse(reply);
+    assert.ok("conversationId" in parsed && parsed.conversationId === agentId);
+  }
 
   // Even after disabling caller, existing conversation MUST remain reusable by authorized Paseo users
   await stop();
