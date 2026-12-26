@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
+  promptString,
   conversationOptionId,
   conversationProvider,
   MAX_TAGS,
@@ -44,6 +45,7 @@ export const standardWireEventSchema = z.strictObject({
   tags: z.array(tagString).max(MAX_TAGS).optional(),
   clickBehavior: z.enum(["details", "conversation"]).optional(),
   conversation: conversationOverrideSchema.optional(),
+  prompt: promptString.optional(),
   attachments: z.array(attachmentSchema).max(2).optional(),
 });
 
@@ -62,6 +64,7 @@ export const eventInputSchema = z.strictObject({
   tags: z.array(tagString).max(MAX_TAGS).default([]),
   clickBehavior: z.enum(["details", "conversation"]).default("details"),
   conversation: conversationOverrideSchema.optional(),
+  prompt: promptString.optional(),
   attachments: z.array(attachmentSchema).max(2).default([]),
 });
 
@@ -110,7 +113,7 @@ function mergeConversationOverrides(
 
 /**
  * Apply trusted caller defaults to a standard or mapped wire event before canonical validation.
- * Returns `{ ok: false, reason: "invalid_conversation_options" }` if a `details` event explicitly supplied `conversation`.
+ * Returns `{ ok: false, reason: "invalid_conversation_options" }` if a `details` event explicitly supplied `conversation` or `prompt`.
  */
 export function applyCallerDefaults(
   callerId: string,
@@ -121,7 +124,8 @@ export function applyCallerDefaults(
   | { readonly ok: false; readonly reason: "invalid_conversation_options" } {
   const clickBehavior = ("clickBehavior" in wire ? wire.clickBehavior : undefined) ?? defaults?.clickBehavior ?? "details";
   const requestConversation = "conversation" in wire ? wire.conversation : undefined;
-  if (clickBehavior === "details" && requestConversation !== undefined) {
+  const prompt = "prompt" in wire ? wire.prompt : undefined;
+  if (clickBehavior === "details" && (requestConversation !== undefined || prompt !== undefined)) {
     return { ok: false, reason: "invalid_conversation_options" };
   }
 
@@ -141,6 +145,7 @@ export function applyCallerDefaults(
     silent: ("silent" in wire ? wire.silent : undefined) ?? defaults?.silent ?? false,
     tags: mergeTags(defaults?.tags, wire.tags),
     clickBehavior,
+    ...(prompt !== undefined ? { prompt } : {}),
     ...(mergedConversation !== undefined ? { conversation: mergedConversation } : {}),
     attachments: ("attachments" in wire ? wire.attachments : undefined) ?? [],
   };

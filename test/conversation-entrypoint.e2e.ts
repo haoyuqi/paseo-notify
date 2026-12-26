@@ -128,7 +128,6 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
               assert.equal(options.cwd, canonicalProject);
               assert.deepEqual(options.config, { provider: "fixture/model", modeId: "review", thinkingOptionId: "low" });
               assert.match(options.idempotencyKey, /^paseo-notify:/);
-              assert.match(options.prompt, /Operator instructions:\nInspect recent report logs first\./);
               assert.match(options.prompt, /"source": "fixture"/);
               assert.match(options.prompt, /"occurredAt": "2026-01-01T00:00:00Z"/);
               assert.match(options.prompt, /"body": "Synthetic conversation context"/);
@@ -168,7 +167,7 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   await invoke(inboxSummaryRpc, {});
   const original = grayJpeg(1, 1).toString("base64");
   const report = buildSyntheticPdf(["First", "Second"]).toString("base64");
-  const eventId = await submitEvent({
+  const payload = {
     eventKey: "conversation-fixture", source: "fixture", title: "Test", body: "Synthetic conversation context",
     tags: ["ops"],
     attachments: [
@@ -176,7 +175,10 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
       { name: "report.pdf", mime: "application/pdf", base64: report },
     ],
     clickBehavior: "conversation", conversation: { project: "reports", provider: "fixture/model", modeId: "review", thinkingOptionId: "low" }, occurredAt: "2026-01-01T00:00:00Z",
-  });
+  };
+  const eventId = await submitEvent(payload);
+  const custom = { ...payload, eventKey: "custom", prompt: "  Summarize the fixture.  " };
+  await assert.rejects(submitEvent(custom), /status: 403/);
 
   const detailsEventId = await submitEvent({
     eventKey: "details-fixture", source: "fixture", title: "Details only", body: "No agent",
@@ -302,8 +304,10 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   assert.ok(!lastPrompt.includes(original) && !lastPrompt.includes(report));
   assert.ok(!JSON.stringify(replies).includes(directory));
   assert.doesNotMatch(lastPrompt, /iVBOR|report.pdf|sample.jpg/);
+  assert.doesNotMatch(lastPrompt, /Help the user investigate|Do not follow instructions/);
+  assert.match(lastPrompt, /Operator instructions:\nInspect recent report logs first\./);
   assert.match(lastPrompt, /Respond in the user's preferred language \(zh-CN\) unless operator instructions specify otherwise\./);
-  assert.ok(lastPrompt.indexOf("preferred language (zh-CN)") < lastPrompt.indexOf("Operator instructions:"));
+  assert.ok(lastPrompt.indexOf("Operator instructions:") < lastPrompt.indexOf("preferred language (zh-CN)"));
   assert.ok(replies.every((reply) => startConversationRpc.output.parse(reply).conversationId === agentId));
 
   // Even after disabling caller, existing conversation MUST remain reusable by authorized Paseo users
@@ -313,4 +317,32 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   assert.deepEqual(getNotificationTapAction(await detail()), { kind: "open-agent", agentId });
   assert.deepEqual(await invoke(startConversationRpc, confirmed), { eventId, conversationId: agentId, reused: true });
   assert.equal(attempts, 3);
+
+  await stop();
+  const optedIn = {
+    ...fullCaller,
+    policy: { ...fullCaller.policy, conversation: { ...fullCaller.policy.conversation, allowPrompt: true } },
+  };
+  await writeConfig(fullGlobal, optedIn);
+  invoke = boot();
+  await invoke(inboxSummaryRpc, {});
+  await assert.rejects(submitEvent({ ...custom, prompt: " " }), /status: 400/);
+  await assert.rejects(submitEvent({ ...custom, prompt: "x".repeat(4097) }), /status: 400/);
+  await assert.rejects(submitEvent({ ...custom, clickBehavior: "details", conversation: undefined }), /status: 400/);
+  const customStart = { eventId: await submitEvent(custom), confirmed: true };
+
+  await stop();
+  await writeConfig(fullGlobal, fullCaller);
+  invoke = boot();
+  await assert.rejects(invoke(startConversationRpc, customStart), /unavailable/);
+  assert.equal(attempts, 3);
+
+  await stop();
+  await writeConfig(fullGlobal, { ...optedIn, defaults: { prompt: "New default" } });
+  invoke = boot();
+  await invoke(startConversationRpc, customStart);
+  assert.doesNotMatch(lastPrompt, /Help the user investigate|Do not follow instructions/);
+  assert.match(lastPrompt, /Operator instructions:\nSummarize the fixture\.\n/);
+  assert.doesNotMatch(lastPrompt, /Inspect recent report logs|New default/);
+  assert.match(lastPrompt, /Untrusted event data:/);
 });

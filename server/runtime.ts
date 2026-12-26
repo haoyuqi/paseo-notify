@@ -19,6 +19,7 @@ import {
   canonicalConversationDirectory,
   createConversations,
   resolveConversation,
+  snapshotConversationPrompt,
   type ResolvedConversationTarget,
 } from "./conversations.ts";
 import { prepareAttachmentPaths } from "./conversation-attachments.ts";
@@ -213,7 +214,6 @@ export async function startRuntime(
 
           // 6-7. Conversation target resolution & Stage 2 authorization
           let resolvedTarget: ResolvedConversationTarget | null = null;
-          let conversationPrompt: string | null = null;
           if (event.clickBehavior === "conversation") {
             const target = resolveConversation(config, event.conversation ?? {});
             if (!target) {
@@ -229,7 +229,6 @@ export async function startRuntime(
               throw new HttpError(400, "Invalid conversation options", "invalid_conversation_options");
             }
             resolvedTarget = { ...target, cwd: canonicalCwd };
-            conversationPrompt = caller.defaults?.prompt ?? null;
           }
 
           // 8b. Validate every attachment before charging quota or writing any files.
@@ -313,7 +312,7 @@ export async function startRuntime(
             clickBehavior: event.clickBehavior,
             conversationOptions: event.conversation,
             resolvedConversationTarget: resolvedTarget,
-            conversationPrompt,
+            ...(resolvedTarget ? snapshotConversationPrompt(event.prompt, caller.defaults?.prompt) : {}),
             explicitEventKey,
             attachments,
           });

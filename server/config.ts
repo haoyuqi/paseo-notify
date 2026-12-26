@@ -59,6 +59,7 @@ const keySchema = z.strictObject({
 
 const callerConversationPolicySchema = z.strictObject({
   enabled: z.boolean(),
+  allowPrompt: z.boolean().optional(),
   allowedProjects: z.array(conversationOptionId).min(1).optional(),
   allowedModels: z.array(conversationProvider).min(1).optional(),
   allowedModeIds: z.array(conversationOptionId).min(1).optional(),
@@ -216,6 +217,7 @@ const SAFE_NESTED_KEYS = new Set([
   "requireSensitive",
   "allowSilentCritical",
   "conversation",
+  "allowPrompt",
   "allowedProjects",
   "allowedModels",
   "allowedModeIds",
@@ -494,6 +496,9 @@ export function parseNotifyConfig(
     const conv = policy?.conversation;
     if (conv) {
       if (!conv.enabled) {
+        if (conv.allowPrompt) {
+          issues.push({ code: "CONFIG_INVALID_POLICY", path: `${callerPath}.policy.conversation.allowPrompt` });
+        }
         if (conv.allowedProjects !== undefined) {
           issues.push({ code: "CONFIG_INVALID_POLICY", path: `${callerPath}.policy.conversation.allowedProjects` });
         }

@@ -20,6 +20,7 @@ export const ATTACHMENT_MAX_BODY_BYTES = 12 * 1024 * 1024;
 
 export interface ResolvedCallerConversationPolicy {
   readonly enabled: boolean;
+  readonly allowPrompt?: boolean;
   readonly allowedProjects?: readonly string[];
   readonly allowedModels?: readonly string[];
   readonly allowedModeIds?: readonly string[];
@@ -89,6 +90,7 @@ export function resolveCallerPolicy(callerId: string, policy?: CallerPolicy): Re
     conversation: conv
       ? {
         enabled: conv.enabled,
+        ...(conv.allowPrompt ? { allowPrompt: true } : {}),
         ...(conv.allowedProjects ? { allowedProjects: [...conv.allowedProjects] } : {}),
         ...(conv.allowedModels ? { allowedModels: [...conv.allowedModels] } : {}),
         ...(conv.allowedModeIds ? { allowedModeIds: [...conv.allowedModeIds] } : {}),
