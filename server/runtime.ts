@@ -21,6 +21,7 @@ import {
   resolveConversation,
   type ResolvedConversationTarget,
 } from "./conversations.ts";
+import { prepareAttachmentPaths } from "./conversation-attachments.ts";
 import { sendNotification } from "./delivery.ts";
 import {
   applyCallerDefaults,
@@ -437,14 +438,15 @@ export async function startRuntime(
       eventId: string,
       confirmed: boolean,
       createAgent: Parameters<typeof conversations.start>[2],
-      options?: Parameters<typeof conversations.start>[4],
+      options?: { locale?: string; includeAttachments?: boolean },
     ): Promise<{ eventId: string; conversationId: string; reused: boolean }> {
       if (confirmed !== true) throw new Error("Conversation requires user confirmation");
       const event = store.getById(eventId);
       if (!event) throw new Error("Notification not found");
       if (event.conversationId) return { eventId, conversationId: event.conversationId, reused: true };
 
-      const target = authorizeConversationStart(config, event);
+      const includeAttachments = options?.includeAttachments === true && event.attachments.length > 0;
+      const target = authorizeConversationStart(config, event, includeAttachments);
       if (!target) throw new Error("Conversation workspace or model is unavailable");
 
       try {
@@ -456,7 +458,12 @@ export async function startRuntime(
             const updated = store.associateConversation(event.ownerId, event.id, id);
             if (updated?.conversationId) inbox.notifyChanged();
           },
-          options,
+          {
+            locale: options?.locale,
+            resolveAttachments: includeAttachments
+              ? () => prepareAttachmentPaths(attachmentDirectory, event.attachments)
+              : undefined,
+          },
         );
         return { eventId, conversationId, reused: false };
       } catch {

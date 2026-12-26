@@ -511,6 +511,39 @@ test("filters, debounced search, pagination, live updates, and host reset work t
   assert.equal(listCalls.at(-1)?.filter, "unread");
 });
 
+test("sharing attachment paths requires fresh consent after cancel", async (t) => {
+  const start = t.mock.fn(async (_input: unknown) => ({ conversationId: "linked" }));
+  handlers.set("event.detail-v2", async () => ({
+    ok: true,
+    event: {
+      ...event, body: "Synthetic body", occurredAt: event.inboxAt, tags: [],
+      attachments: [{ name: "sample.pdf", mime: "application/pdf", size: 1024 }],
+    },
+  }));
+  handlers.set("event.opened-v2", async () => ({ opened: true }));
+  handlers.set("event.start-conversation", start);
+  const tree = await render(t, createElement(EventDetailScreen, screenProps()));
+  async function press(label: string) {
+    const button = findButtonByText(tree.root, label);
+    assert.ok(button);
+    await act(async () => button.props.onPress());
+  }
+  const checkbox = () => tree.root.findByProps({ accessibilityRole: "checkbox" });
+  await press("Start conversation");
+  assert.match(checkbox().props.accessibilityLabel, /Share attachment paths/);
+  assert.equal(checkbox().props.accessibilityState.checked, false);
+  await act(async () => checkbox().props.onPress());
+  await press("Cancel");
+  assert.equal(start.mock.callCount(), 0);
+  await press("Start conversation");
+  assert.equal(checkbox().props.accessibilityState.checked, false);
+  await act(async () => checkbox().props.onPress());
+  await press("Confirm and start");
+  assert.deepEqual(start.mock.calls[0].arguments, [{
+    eventId: event.id, confirmed: true, locale: "en", includeAttachments: true,
+  }]);
+});
+
 test("details require explicit confirmation before sharing with an agent and support back navigation", async (t) => {
   const start = t.mock.fn(async (_input: unknown) => ({ conversationId: "linked" }));
   const openAgent = t.mock.fn();
@@ -820,6 +853,15 @@ test("inline attachments render images directly and render unified multi-page PD
   assert.equal(pdfInfo.mock.callCount(), 0);
   assert.equal(pdfPage.mock.callCount(), 0);
   assert.equal(mobileTree.root.findAllByProps({ testID: "pdf-preview-1" }).length, 0);
+
+  const image = mobileTree.root.findByProps({ testID: "image-preview-0" });
+  for (const [width, height] of [[960, 540], [480, 720]]) {
+    await act(async () => image.props.onLoad({ nativeEvent: { source: { width, height } } }));
+    assert.equal(image.props.style.aspectRatio, width / height);
+    assert.equal(image.props.style.backgroundColor, undefined);
+    assert.equal(image.props.style.height, undefined);
+    assert.equal(image.props.resizeMode, "contain");
+  }
 
   // Expanding the PDF card loads info + page 1 on demand.
   await act(async () => mobileTree.root.findByProps({ testID: "pdf-expand-1" }).props.onPress());

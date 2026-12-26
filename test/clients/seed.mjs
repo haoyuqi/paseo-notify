@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { encodeRgbPng } from "../../server/png.ts";
 
 function buildFixturePdf() {
   const objects = [
@@ -41,10 +42,15 @@ for (const sensitive of [false, true]) {
       silent: true,
       sensitive,
       ...(!sensitive ? {
+        clickBehavior: "conversation",
         attachments: [{
           name: "build-report.pdf",
           mime: "application/pdf",
           base64: samplePdfBase64,
+        }, {
+          name: "chart.png",
+          mime: "image/png",
+          base64: encodeRgbPng(Buffer.alloc(16 * 9 * 4, 255), 16, 9).toString("base64"),
         }],
       } : {}),
     }),

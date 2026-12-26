@@ -31,6 +31,17 @@ test("frames operator instructions separately from JSON-serialized untrusted eve
   });
 });
 
+test("attachment references only append a numbered list to the existing prompt", () => {
+  const attachments = [{ path: "fixture file", mime: "image/png" }];
+  for (const conversationPrompt of [event.conversationPrompt, null]) {
+    const input = { ...event, conversationPrompt };
+    const original = buildConversationPrompt(input);
+    assert.equal(buildConversationPrompt(input, { attachments: [] }), original);
+    assert.equal(buildConversationPrompt(input, { attachments }),
+      original + '\n\nAttachments:\n1. "fixture file" (image/png)');
+  }
+});
+
 test("creates one conversation with context for simultaneous confirmations", async () => {
   const conversations = createConversations();
   let created = 0;

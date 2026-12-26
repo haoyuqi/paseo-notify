@@ -92,6 +92,19 @@ try {
   await page.getByText("Build completed", { exact: true }).click();
   await page.getByText("Synthetic summary", { exact: true }).first().waitFor();
   assert.equal(await page.getByTestId("pdf-preview-0").count(), 0);
+  await page.getByTestId("image-preview-1").waitFor();
+  await page.waitForFunction(() => {
+    const preview = document.querySelector('[data-testid="image-preview-1"]');
+    if (!preview) return false;
+    const { width, height } = preview.getBoundingClientRect();
+    return width > 0 && Math.abs(height - width * 9 / 16) < 1;
+  }, undefined, { timeout: 8000 }).catch(async error => {
+    console.log("preview-size", await page.getByTestId("image-preview-1").evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return [rect.width, rect.height, getComputedStyle(el).aspectRatio, el.querySelector("img")?.naturalWidth];
+    }));
+    throw error;
+  });
   await page.getByTestId("pdf-expand-0").click();
   await page.getByTestId("pdf-preview-0").waitFor();
   assert.equal(await page.locator("iframe").count(), 0);
@@ -104,6 +117,18 @@ try {
   await page.keyboard.press("Escape");
   await page.getByTestId("pdf-collapse-0").click();
   assert.equal(await page.getByTestId("pdf-preview-0").count(), 0);
+  const start = page.getByRole("button", { name: "Start conversation", exact: true });
+  await start.click();
+  const share = page.getByRole("checkbox", { name: /Share attachment paths on this host/ });
+  await share.waitFor();
+  assert.equal(await share.isChecked(), false);
+  await share.click();
+  await share.getByText("☑", { exact: true }).waitFor();
+  await page.getByRole("checkbox", { name: /Share attachment paths on this host/, checked: true }).waitFor();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await start.click();
+  assert.equal(await share.isChecked(), false);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
   if (peer) await peer.getByText("Build completed", { exact: true }).waitFor({ state: "detached" });
   await page.getByText("Clear filters", { exact: true }).first().click();
   await page.getByText("Private report", { exact: true }).click();
