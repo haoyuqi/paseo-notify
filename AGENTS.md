@@ -5,6 +5,7 @@ Follow the user's environment, safety, and authorization instructions.
 ## Reading order
 
 - [README.md](README.md) describes the project for users.
+- [docs/guide.md](docs/guide.md) defines the user-facing configuration and HTTP contract. Keep both language editions in sync.
 - [docs/code-map.md](docs/code-map.md) maps modules, entrypoints, and runtime paths as they are implemented.
 - [docs/code-standards.md](docs/code-standards.md) records implementation, privacy, and testing conventions.
 
