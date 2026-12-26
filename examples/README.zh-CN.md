@@ -1,53 +1,164 @@
-# 按调用方接入
+# 调用示例
 
 [English](README.md) · **简体中文**
 
-| 调用方 | 场景 |
-| --- | --- |
-| [Apache Airflow](airflow/README.zh-CN.md) | 定时生成 PDF 报告，静默送入收件箱 |
-| [Jenkins](jenkins/README.zh-CN.md) | 浏览器测试失败时附上 PNG 截图 |
-| [Grafana](grafana/README.zh-CN.md) | 敏感告警附带排查提示词，用户确认后启动会话 |
-| [Uptime Kuma](uptime-kuma/README.zh-CN.md) | 区分服务中断与恢复 |
-| [restic](restic/README.zh-CN.md) | 备份成功时静默，失败时提醒 |
-| [Shell](shell/README.zh-CN.md) | 采集容器指标，按阈值选择通知方式 |
+在已有任务或 Webhook 中，用 `POST /v1/notifications` 提交 JSON，认证头为 `Authorization: Bearer <token>`。下文的 `NOTIFY_URL` 是完整接口地址。每个案例都附有调用方配置。按[快速开始](../README.zh-CN.md#快速开始)配置时，使用模板中的密钥 ID [生成 Token 和哈希](../docs/guide.zh-CN.md#生成-token-与-tokenhash)，替换占位哈希。
 
-每个案例都使用独立容器向真实插件提交了事件。下方的安装命令和各案例中的命令相同，每个调用方只需执行一次。
+**插件返回**　首次接收成功时返回 `HTTP 201 Created`。以下是响应示例，`accepted` 表示插件已接受，无法据此确认设备已显示推送。
 
-## 配置一个调用方
+```json
+{
+  "id": "b7f8c3a0-4e1d-4d8c-9f2a-1c3e5a7b9d0f",
+  "status": "accepted",
+  "acceptedAt": "2026-12-15T01:30:00.123Z",
+  "openedAt": null,
+  "rateLimit": { "scope": "plugin", "remaining": 2 }
+}
+```
 
-在 Linux 或 macOS 上使用 Node.js 22.18 或以上版本。脚本会检查插件状态目录和调用方目录是否归 daemon 用户所有且权限为 0700。
+下方 Shell 片段共用这个函数。`NOTIFY_CURL` 指向**当前调用方**的私有 curl 认证文件。推送示例展示插件发出的标题和摘要，附件在收件箱详情中查看。
 
-1. 尚未配置插件时，先按[快速开始](../README.zh-CN.md#快速开始)准备全局配置。已有配置请保留。使用会话功能前，需设置[默认会话目标](../docs/guide.zh-CN.md#agent-会话)，指定已有的项目目录和当前 daemon 可用的模型提供商。
-2. 在运行 daemon 的机器上，以 daemon 所属用户进入仓库根目录。将 `shell` 改为所选案例的目录名，确保 `PASEO_HOME` 和 daemon 使用的值一致。
+```sh
+notify() {
+  curl -fsS -K "$NOTIFY_CURL" -H 'Content-Type: application/json' --data-binary @- "$NOTIFY_URL"
+}
+```
 
-   ```sh
-   caller=shell
-   notify_dir="${PASEO_HOME:-$HOME/.paseo}/paseo-notify"
-   node examples/setup.mjs "$caller"
-   paseo plugin reload paseo-notify
-   ```
+## Airflow 发送日报
 
-3. 在下面两种凭据文件中**只选一种**，通过密钥管理工具或只读挂载提供给调用方。两份文件包含同一凭据。请勿提交到仓库、打印到日志或挂载整个 daemon 目录。
+**调用**　在生成 `report.pdf` 的 Python 任务末尾提交文件。通过密钥管理注入 `NOTIFY_TOKEN`。 [调用方配置](callers/airflow.json)
 
-   | 相对于 `$notify_dir` 的文件 | 用途 |
-   | --- | --- |
-   | `callers/<caller>.json` | 仅保留在服务端，配置中保存 SHA-256 哈希。 |
-   | `<caller>.token` | 原始 Token，适用于 Bearer 认证字段或读取 Token 文件的程序。 |
-   | `<caller>.curl` | 包含认证请求头，供 `curl --config` 使用。 |
+```python
+import base64, json, os, urllib.request
+from pathlib import Path
 
-   脚本会在安装副本中替换占位哈希，以 0600 权限创建文件，遇到已有文件时停止。已有调用方请按[密钥轮换](../docs/guide.zh-CN.md#密钥轮换与调用方生命周期)操作。
+pdf = base64.b64encode(Path("report.pdf").read_bytes()).decode("ascii")
+payload = {"title": "Daily report", "body": "Report ready.", "silent": True,
+           "attachments": [{"name": "report.pdf", "mime": "application/pdf", "base64": pdf}]}
+req = urllib.request.Request(os.environ["NOTIFY_URL"], json.dumps(payload).encode(),
+    headers={"Authorization": "Bearer " + os.environ["NOTIFY_TOKEN"], "Content-Type": "application/json"})
+with urllib.request.urlopen(req, timeout=30) as response:
+    print(response.status, json.load(response)["status"])
+```
 
-4. 仅当调用方与插件共享网络命名空间时，才能使用 `http://127.0.0.1:6766/v1/notifications`。独立容器的回环地址指向自身。使用隔离的 Docker 网络时，让插件监听具体的私网接口地址，调用方通过 daemon 的网络别名（如 `notify`）访问。跨主机时请使用[加密传输](../docs/guide.zh-CN.md#远程与跨机接入)，不要将 HTTP 接口暴露到公网。
+**返回**　`201 Created` · `status: accepted`
 
-提交成功表示 daemon 已接受通知。客户端展示效果请在收件箱中查看。首次启动 Agent 会话始终需要用户确认。
+**系统推送**　无，静默投递。
 
-## 独立配置模板
+**收件箱**　未读消息 **Daily report**。打开详情，点 `report.pdf` 预览日报。
 
-将全局设置合并到 `$notify_dir/config.json`，或将单个调用方模板安装到 `$notify_dir/callers/<caller>.json`。文件权限设为 0600，修改后重载插件。
+## Jenkins 发送失败截图
 
-以下模板使用占位哈希，请按所选文件中的密钥 ID [生成凭据](../docs/guide.zh-CN.md#生成-token-与-tokenhash)。上面的配置脚本仅适用于集成案例目录。
+**调用**　在已有构建的失败处理步骤中，用 Node.js 读取测试留下的 `failure.png`。 [调用方配置](callers/jenkins.json)
 
-- [全局会话配置](config.conversation.json) — 使用前替换示例目录和模型设置。
-- [最小备份调用方](callers/backup-job.json)
-- [支持会话和附件的备份调用方](callers/backup-conversation.json)
-- [通用 Webhook 字段映射](callers/generic-webhook.json)
+```sh
+node <<'JS' | notify
+const base64 = require('node:fs').readFileSync('failure.png', 'base64');
+console.log(JSON.stringify({
+  title: "Build #" + process.env.BUILD_NUMBER + " failed",
+  body: "Browser test failed. See screenshot.",
+  attachments: [{name: "failure.png", mime: "image/png", base64}]
+}));
+JS
+```
+
+**返回**　`201 Created` · `status: accepted`
+
+**系统推送**
+
+> **Build #42 failed**
+>
+> Browser test failed. See screenshot.
+
+**收件箱**　以构建 42 为例，打开这条 `error` 通知可查看原始截图。
+
+## Grafana 告警排查
+
+**调用**　Webhook 联系点选择 POST、Bearer 认证和默认 JSON。以下只列出映射用到的字段。 [调用方配置](callers/grafana.json)
+
+```json
+{"title":"High CPU","message":"CPU usage reached 95%.","status":"firing"}
+```
+
+**返回**　`201 Created` · `status: accepted`
+
+**系统推送**
+
+> **Paseo Notify**
+>
+> Open Paseo to view this notification.
+
+**收件箱**　列表只显示标题 **High CPU**，详情显示 `CPU usage reached 95%.`。配置[默认会话目标](../docs/guide.zh-CN.md#agent-会话)后，用户确认才会启动 Agent，并使用服务端的排查提示词。
+
+## Uptime Kuma 中断与恢复
+
+**调用**　监控项关联 Webhook，使用 JSON 预设和 Bearer 请求头。以下为中断时的关键字段。 [调用方配置](callers/uptime-kuma.json)
+
+```json
+{
+  "monitor": {"id": 7, "name": "Store"},
+  "heartbeat": {"status": 0, "time": "2026-12-15 01:30:00"},
+  "msg": "Store is down."
+}
+```
+
+**返回**　`201 Created` · `status: accepted`
+
+**系统推送**
+
+> **Store**
+>
+> Store is down.
+
+**收件箱**　中断时记录 `error`。恢复时，新的心跳携带 `status: 1`，生成另一条 `info` 通知，推送正文取自新的 `msg`。
+
+## restic 备份结果
+
+**调用**　在备份脚本中按退出码发送结果，保留失败退出码。 [调用方配置](callers/restic.json)
+
+```sh
+if restic backup "$BACKUP_SOURCE"; then
+  echo '{"title":"Backup complete","body":"Snapshot saved.","silent":true,"severity":"info"}' | notify
+else
+  rc=$?
+  echo '{"title":"Backup failed","body":"Check the backup log."}' | notify || true
+  exit "$rc"
+fi
+```
+
+**返回**　`201 Created` · `status: accepted`
+
+**系统推送**
+
+> **Backup failed**
+>
+> Check the backup log.
+
+**收件箱**　失败时显示 **Backup failed**，脚本保留备份退出码。成功时只记录未读消息 **Backup complete**，不发系统推送。
+
+## 自写 Shell 脚本报告磁盘使用率
+
+**调用**　已有脚本采集到磁盘使用率后，达到 80% 时发送提醒。这里用 85% 演示。 [调用方配置](callers/shell.json)
+
+```sh
+used=85
+if [ "$used" -ge 80 ]; then
+  notify <<JSON
+{"title":"Disk usage","body":"Disk is $used% full.","severity":"warning","silent":false}
+JSON
+fi
+```
+
+**返回**　`201 Created` · `status: accepted`
+
+**系统推送**
+
+> **Disk usage**
+>
+> Disk is 85% full.
+
+**收件箱**　新增一条 `warning` 消息。低于阈值时脚本不发请求。
+
+## 其他配置模板
+
+[全局会话](config.conversation.json) · [基础备份](callers/backup-job.json) · [备份排查](callers/backup-conversation.json) · [通用 Webhook](callers/generic-webhook.json)

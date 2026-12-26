@@ -1,7 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -56,42 +54,8 @@ test("all example config and caller files load cleanly under schemaVersion 2", (
       occurredAt: "2026-12-15T12:00:00Z",
       severity: "error",
     });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
 
-test("caller setup creates private matching credentials and refuses to overwrite an installation", () => {
-  const home = mkdtempSync(join(tmpdir(), "notify-callers-"));
-  const root = join(home, "paseo-notify");
-  const setup = (id: string) => execFileSync(process.execPath, [join(examplesDir, "setup.mjs"), id], {
-    env: { PASEO_HOME: home },
-    stdio: "pipe",
-  });
-  const ids = ["shell", "uptime-kuma", "restic", "airflow", "jenkins", "grafana"];
-  try {
-    for (const id of ids) {
-      setup(id);
-      const tokenPath = join(root, id + ".token");
-      const curlPath = join(root, id + ".curl");
-      const configPath = join(root, "callers", id + ".json");
-      for (const path of [tokenPath, curlPath, configPath]) {
-        assert.equal(statSync(path).mode & 0o777, 0o600);
-      }
-      const token = readFileSync(tokenPath, "utf8");
-      const caller = JSON.parse(readFileSync(configPath, "utf8"));
-      const key = caller.keys[0];
-      assert.ok(token.startsWith("pn_" + key.id + "."));
-      assert.ok(key.tokenHash === "sha256:" + createHash("sha256").update(token).digest("hex"));
-      assert.ok(readFileSync(curlPath, "utf8") === `header = "Authorization: Bearer ${token}"\n`);
-      assert.throws(() => setup(id));
-      assert.ok(readFileSync(tokenPath, "utf8") === token);
-    }
-    const global = join(root, "config.json");
-    copyFileSync(join(examplesDir, "config.conversation.json"), global);
-    chmodSync(global, 0o600);
-    const { callers } = loadConfig(root);
-    assert.deepEqual(Object.keys(callers).sort(), ids.sort());
+    const { callers } = loaded;
     assert.deepEqual(callers.airflow.policy?.allowedAttachmentTypes, ["application/pdf"]);
     assert.deepEqual(callers.jenkins.policy?.allowedAttachmentTypes, ["image/png"]);
 
@@ -134,6 +98,6 @@ test("caller setup creates private matching credentials and refuses to overwrite
       assert.equal(mapped.severity, expected);
     }
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 });

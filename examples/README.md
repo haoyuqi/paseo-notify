@@ -1,53 +1,164 @@
-# Caller integrations
+# Caller examples
 
 **English** · [简体中文](README.zh-CN.md)
 
-| Caller | Scenario |
-| --- | --- |
-| [Apache Airflow](airflow/README.md) | Send a scheduled PDF report silently |
-| [Jenkins](jenkins/README.md) | Attach a PNG screenshot when a browser check fails |
-| [Grafana](grafana/README.md) | Prepare a sensitive alert for investigation after user confirmation |
-| [Uptime Kuma](uptime-kuma/README.md) | Distinguish outages from recoveries |
-| [restic](restic/README.md) | Keep successful backups silent and alert on failure |
-| [Shell](shell/README.md) | Choose delivery by container health thresholds |
+Send JSON to `POST /v1/notifications` with `Authorization: Bearer <token>` from an existing job or webhook. Set `NOTIFY_URL` to the full endpoint. Each example links its caller configuration. Follow the [quick start](../README.md#quick-start) and [generate a token and hash](../docs/guide.md#generating-a-token--tokenhash) using the key ID in that template. Replace the placeholder hash.
 
-Each caller submitted events to the plugin from a separate container. Run setup once per caller. The individual guides repeat the same setup command with the caller name filled in.
+**Plugin response**　A successful first submission returns `HTTP 201 Created`. In this sample response, `accepted` confirms acceptance by the plugin. Device delivery is separate.
 
-## Set up one caller
+```json
+{
+  "id": "b7f8c3a0-4e1d-4d8c-9f2a-1c3e5a7b9d0f",
+  "status": "accepted",
+  "acceptedAt": "2026-12-15T01:30:00.123Z",
+  "openedAt": null,
+  "rateLimit": { "scope": "plugin", "remaining": 2 }
+}
+```
 
-Use Node.js 22.18+ on Linux or macOS. The helper checks that the plugin state and callers directories are private (0700) and owned by the daemon user.
+The shell snippets share this function. Set `NOTIFY_CURL` to the current caller’s private curl credentials file. Push examples show the title and summary sent by the plugin. View attachments in Inbox details.
 
-1. Start with the [quick start](../README.md#quick-start) if the plugin has no global configuration. Keep existing settings. For conversation examples, configure a [default conversation target](../docs/guide.md#agent-conversations) with an existing project directory and a provider available to your daemon.
-2. Run the following on the daemon host as its owner, from the repository root. Replace `shell` with the chosen directory name. Use the same `PASEO_HOME` as the daemon.
+```sh
+notify() {
+  curl -fsS -K "$NOTIFY_CURL" -H 'Content-Type: application/json' --data-binary @- "$NOTIFY_URL"
+}
+```
 
-   ```sh
-   caller=shell
-   notify_dir="${PASEO_HOME:-$HOME/.paseo}/paseo-notify"
-   node examples/setup.mjs "$caller"
-   paseo plugin reload paseo-notify
-   ```
+## Airflow daily report
 
-3. Give the submitting service **only one** of the two private credential files below, using its secret store or a read-only mount. Both contain the same credential. Never commit them, print them in logs or mount the entire daemon directory.
+**Call**　At the end of the Python task that writes `report.pdf`, submit the file. Supply `NOTIFY_TOKEN` through a secret store. [Caller config](callers/airflow.json)
 
-   | File relative to `$notify_dir` | Purpose |
-   | --- | --- |
-   | `callers/<caller>.json` | Server configuration with a SHA-256 hash. Keep it on the daemon. |
-   | `<caller>.token` | Raw token for a Bearer authentication field or an application that reads a token file. |
-   | `<caller>.curl` | Authorization header for `curl --config`. |
+```python
+import base64, json, os, urllib.request
+from pathlib import Path
 
-   The helper replaces the placeholder hash in the installed copy. It creates private files (0600) and refuses to overwrite an existing setup. For an existing caller, follow [key rotation](../docs/guide.md#key-rotation--caller-lifecycle).
+pdf = base64.b64encode(Path("report.pdf").read_bytes()).decode("ascii")
+payload = {"title": "Daily report", "body": "Report ready.", "silent": True,
+           "attachments": [{"name": "report.pdf", "mime": "application/pdf", "base64": pdf}]}
+req = urllib.request.Request(os.environ["NOTIFY_URL"], json.dumps(payload).encode(),
+    headers={"Authorization": "Bearer " + os.environ["NOTIFY_TOKEN"], "Content-Type": "application/json"})
+with urllib.request.urlopen(req, timeout=30) as response:
+    print(response.status, json.load(response)["status"])
+```
 
-4. Send to `http://127.0.0.1:6766/v1/notifications` only when the caller and plugin share a network namespace. A separate container has its own loopback. For an isolated Docker network, bind the plugin to its private interface address and use the daemon's network alias (such as `notify`) in the caller URL. For remote hosts, use [encrypted transport](../docs/guide.md#remote--cross-host-submission). Do not expose the HTTP listener publicly.
+**Response**　`201 Created` · `status: accepted`
 
-A successful submission confirms acceptance by the daemon. Check the Inbox separately for the client experience. Starting a new Agent conversation always requires user confirmation.
+**System push**　None. Silent delivery.
 
-## Standalone configuration templates
+**Inbox**　An unread **Daily report**. Open it and select `report.pdf` to preview the report.
 
-Merge global settings into `$notify_dir/config.json` or install an individual caller in `$notify_dir/callers/<caller>.json` with mode 0600. Reload the plugin after editing.
+## Jenkins failure screenshot
 
-These independent templates use placeholder hashes. Follow the [token instructions](../docs/guide.md#generating-a-token--tokenhash) using the key ID from the selected file. The setup command above is for integration directories only.
+**Call**　In the failure step of an existing build, use Node.js to read the test screenshot `failure.png`. [Caller config](callers/jenkins.json)
 
-- [Global conversation settings](config.conversation.json) — replace sample directories and model selections before use.
-- [Minimal backup caller](callers/backup-job.json)
-- [Backup caller with conversation and attachment permissions](callers/backup-conversation.json)
-- [Generic webhook mapping](callers/generic-webhook.json)
+```sh
+node <<'JS' | notify
+const base64 = require('node:fs').readFileSync('failure.png', 'base64');
+console.log(JSON.stringify({
+  title: "Build #" + process.env.BUILD_NUMBER + " failed",
+  body: "Browser test failed. See screenshot.",
+  attachments: [{name: "failure.png", mime: "image/png", base64}]
+}));
+JS
+```
+
+**Response**　`201 Created` · `status: accepted`
+
+**System push**
+
+> **Build #42 failed**
+>
+> Browser test failed. See screenshot.
+
+**Inbox**　For build 42, open the `error` notification to view the original screenshot.
+
+## Grafana alert investigation
+
+**Call**　Use POST, Bearer authentication and the default JSON body in the Webhook contact point. Only mapped fields are shown. [Caller config](callers/grafana.json)
+
+```json
+{"title":"High CPU","message":"CPU usage reached 95%.","status":"firing"}
+```
+
+**Response**　`201 Created` · `status: accepted`
+
+**System push**
+
+> **Paseo Notify**
+>
+> Open Paseo to view this notification.
+
+**Inbox**　The list shows **High CPU** and hides the body. Details show `CPU usage reached 95%.` With a [default conversation target](../docs/guide.md#agent-conversations), the Agent uses the server’s investigation prompt only after user confirmation.
+
+## Uptime Kuma outage and recovery
+
+**Call**　Attach a Webhook to the monitor with the JSON preset and Bearer header. Key fields during an outage are shown below. [Caller config](callers/uptime-kuma.json)
+
+```json
+{
+  "monitor": {"id": 7, "name": "Store"},
+  "heartbeat": {"status": 0, "time": "2026-12-15 01:30:00"},
+  "msg": "Store is down."
+}
+```
+
+**Response**　`201 Created` · `status: accepted`
+
+**System push**
+
+> **Store**
+>
+> Store is down.
+
+**Inbox**　The outage appears as `error`. A later heartbeat with `status: 1` creates a separate `info` notification with the new `msg` as its push body.
+
+## restic backup result
+
+**Call**　Send the backup outcome from your script and preserve the failure exit code. [Caller config](callers/restic.json)
+
+```sh
+if restic backup "$BACKUP_SOURCE"; then
+  echo '{"title":"Backup complete","body":"Snapshot saved.","silent":true,"severity":"info"}' | notify
+else
+  rc=$?
+  echo '{"title":"Backup failed","body":"Check the backup log."}' | notify || true
+  exit "$rc"
+fi
+```
+
+**Response**　`201 Created` · `status: accepted`
+
+**System push**
+
+> **Backup failed**
+>
+> Check the backup log.
+
+**Inbox**　Failure shows **Backup failed** and the script preserves the backup exit code. Success creates an unread **Backup complete** entry without a system push.
+
+## Custom shell disk usage alert
+
+**Call**　Send a warning when a disk usage reading reaches 80%. This example uses 85%. [Caller config](callers/shell.json)
+
+```sh
+used=85
+if [ "$used" -ge 80 ]; then
+  notify <<JSON
+{"title":"Disk usage","body":"Disk is $used% full.","severity":"warning","silent":false}
+JSON
+fi
+```
+
+**Response**　`201 Created` · `status: accepted`
+
+**System push**
+
+> **Disk usage**
+>
+> Disk is 85% full.
+
+**Inbox**　A new `warning` entry. Below the threshold the script sends no request.
+
+## Other configuration templates
+
+[Global conversations](config.conversation.json) · [Basic backup](callers/backup-job.json) · [Backup investigation](callers/backup-conversation.json) · [Generic webhook](callers/generic-webhook.json)
