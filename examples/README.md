@@ -1,34 +1,38 @@
-# Examples
+# Caller examples
 
-**English** | [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md)
 
-Validated configuration examples for `paseo-notify` (`schemaVersion: 2`). Every JSON file in this directory is validated by automated tests against `loadConfig`.
+These examples assume Paseo Notify and your job or monitor are already running. Choose one scenario and configure only its caller.
 
-## Available Examples
+- [Airflow daily report](airflow.md)
+- [Jenkins failure screenshot](jenkins.md)
+- [Grafana alert investigation](grafana.md)
+- [Uptime Kuma outage and recovery](uptime-kuma.md)
+- [restic backup result](restic.md)
+- [Custom shell disk usage alert](shell.md)
 
-| File | Purpose |
-| --- | --- |
-| [`config.conversation.json`](config.conversation.json) | Global `config.json` with `listen`, `retentionDays`, default `conversation`, and `conversationOverrides` allowlists. |
-| [`callers/backup-job.json`](callers/backup-job.json) | Minimal first-party script caller with default `severity: "error"`. |
-| [`callers/backup-conversation.json`](callers/backup-conversation.json) | Caller authorized for confirmation-gated Agent conversations, per-type attachments (`allowedAttachmentTypes`), `requireSensitive`, and a server-side `defaults.prompt`. |
-| [`callers/generic-webhook.json`](callers/generic-webhook.json) | Generic declarative JSON `mapping` caller (synthetic payload format) demonstrating `path` fallbacks, `truncate`, `eventKey`, `occurredAt`, and `severity` `valueMap`. |
+## Connect a caller
 
-## How to Use an Example
+1. Copy the linked JSON template into `$PASEO_HOME/paseo-notify/callers/` under its original filename with mode `0600`. Use `keys[0].id` to [generate a token and hash](../docs/guide.md#generating-a-token--tokenhash). For example, `airflow.json` uses `airflow01`. Replace only the placeholder `tokenHash` with the hash. Give the original token to that caller alone.
+2. Apply any conversation settings in the chosen example, then run `paseo plugin reload paseo-notify`. Set `NOTIFY_URL` to the full `POST /v1/notifications` URL reachable from the worker or webhook sender. In a separate container, loopback points to the sender itself. Use HTTPS across hosts.
+3. For Jenkins, restic and shell scripts, follow the [quick start](../README.md#quick-start) to store `header = "Authorization: Bearer <token>"` in a private curl file (mode `0600`). Set `NOTIFY_CURL` to its path on the runner.
 
-1. Copy the desired file into `$PASEO_HOME/paseo-notify/` (or `$PASEO_HOME/paseo-notify/callers/<callerId>.json`) with owner-only permissions (`0600`).
-2. Replace the placeholder `tokenHash` with a newly generated structured token hash:
+### What the caller receives
 
-   ```bash
-   TOKEN="pn_backup01.$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
-   # On macOS, replace `sha256sum` with `shasum -a 256`:
-   printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
-   ```
+A new submission returns `HTTP 201 Created` with a body like this. The example `notify` function prints the JSON. Webhook senders may only show a success indicator.
 
-   Also update paths (such as `cwd` / `projects`) to existing absolute directories on your host.
-3. Reload the plugin:
+```json
+{
+  "id": "b7f8c3a0-4e1d-4d8c-9f2a-1c3e5a7b9d0f",
+  "status": "accepted",
+  "acceptedAt": "2026-12-15T01:30:00.123Z",
+  "openedAt": null,
+  "rateLimit": { "scope": "plugin", "remaining": 2 }
+}
+```
 
-   ```bash
-   paseo plugin reload paseo-notify
-   ```
+`accepted` confirms receipt by the plugin. To check for an open, use the same credentials for `GET /v1/notifications/<id>` and inspect `openedAt`. The previews in each example show what the plugin sends. Device display depends on notification settings.
 
-> Verified third-party integration examples will be added under `examples/callers/` as they are tested end to end.
+## Other configuration templates
+
+[Global conversations](config.conversation.json) · [Basic backup](callers/backup-job.json) · [Backup investigation](callers/backup-conversation.json) · [Generic webhook](callers/generic-webhook.json)

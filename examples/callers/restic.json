@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "keys": [
+    {
+      "id": "restic-local",
+      "tokenHash": "sha256:0000000000000000000000000000000000000000000000000000000000000008"
+    }
+  ],
+  "defaults": {
+    "source": "restic",
+    "severity": "error"
+  }
+}

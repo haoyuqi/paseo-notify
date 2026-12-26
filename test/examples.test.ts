@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { loadConfig } from "../server/config.ts";
-import { applyCallerMapping } from "../server/event-mapper.ts";
+import { applyCallerMapping, MappingExecutionError } from "../server/event-mapper.ts";
 
 const examplesDir = resolve(import.meta.dirname, "..", "examples");
 
@@ -54,6 +54,49 @@ test("all example config and caller files load cleanly under schemaVersion 2", (
       occurredAt: "2026-12-15T12:00:00Z",
       severity: "error",
     });
+
+    const { callers } = loaded;
+    assert.deepEqual(callers.airflow.policy?.allowedAttachmentTypes, ["application/pdf"]);
+    assert.deepEqual(callers.jenkins.policy?.allowedAttachmentTypes, ["image/png"]);
+
+    const uptime = callers["uptime-kuma"].compiledMapping;
+    assert.ok(uptime);
+    for (const [status, severity] of [[0, "error"], [1, "info"], [2, "warning"]] as const) {
+      const time = "2026-01-01 10:00:00";
+      const mapped = applyCallerMapping({
+        monitor: { id: 1, name: "Test" },
+        heartbeat: { status, time },
+        msg: "Synthetic status",
+      }, uptime);
+      assert.deepEqual(mapped, {
+        title: "Test",
+        body: "Synthetic status",
+        eventKey: `uptime-kuma-1-${status}-${time}`,
+        severity,
+      });
+    }
+
+    // A missing status also leaves the event key incomplete.
+    assert.throws(() => applyCallerMapping({
+      monitor: { id: 1, name: "Test" },
+      heartbeat: { time: "2026-01-01 10:00:00" },
+      msg: "Synthetic status",
+    }, uptime), MappingExecutionError);
+
+    const grafana = callers.grafana;
+    assert.ok(grafana.compiledMapping);
+    assert.ok(grafana.policy?.requireSensitive);
+    assert.equal(grafana.defaults?.clickBehavior, "conversation");
+    assert.ok(!grafana.policy?.conversation?.allowPrompt);
+    const alert = applyCallerMapping(
+      { title: "Test", message: "Synthetic alert", status: "firing", prompt: "ignored" },
+      grafana.compiledMapping,
+    );
+    assert.deepEqual(alert, { title: "Test", body: "Synthetic alert", severity: "error" });
+    for (const [status, expected] of [["resolved", "info"], ["unknown", "warning"]]) {
+      const mapped = applyCallerMapping({ title: "Test", message: "Test", status }, grafana.compiledMapping);
+      assert.equal(mapped.severity, expected);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

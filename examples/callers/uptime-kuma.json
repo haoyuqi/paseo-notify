@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 2,
+  "keys": [
+    {
+      "id": "uptime-kuma",
+      "tokenHash": "sha256:0000000000000000000000000000000000000000000000000000000000000007"
+    }
+  ],
+  "defaults": {
+    "source": "uptime-kuma"
+  },
+  "mapping": {
+    "title": {
+      "path": "monitor.name",
+      "truncate": true
+    },
+    "body": {
+      "path": "msg",
+      "truncate": true
+    },
+    "eventKey": {
+      "template": "uptime-kuma-{{monitor.id}}-{{heartbeat.status}}-{{heartbeat.time}}"
+    },
+    "severity": {
+      "path": "heartbeat.status",
+      "valueMap": {
+        "0": "error",
+        "1": "info"
+      },
+      "default": "warning"
+    }
+  }
+}
