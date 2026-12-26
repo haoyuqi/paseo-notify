@@ -119,6 +119,8 @@ Unknown keys and duplicate JSON keys are rejected.
 | `conversation` | `object` | No | Only valid when effective `clickBehavior` is `"conversation"`. Optional keys: `project`, `provider`, `modeId`, `thinkingOptionId` (merged with `defaults.conversation`; changing `provider` drops default provider's `modeId`/`thinkingOptionId`). |
 | `attachments` | `array` | No | Requires `policy.allowedAttachmentTypes` containing each attachment's MIME type (or legacy `policy.allowAttachments: true`). Max 2 objects: `{ name, mime, base64 }` (`name`: 1–128 chars without `/`, `\`, or control chars; `mime`: `image/png`, `image/jpeg`, `application/pdf`; ≤ 4 MiB decoded). |
 
+PNG and JPEG uploads are validated in an isolated worker (4096 pixels per side, 4 MiB per file). Invalid files and files with trailing data are rejected. Storage and previews use the original bytes, including any EXIF location metadata. Image validation failures return `400 invalid_attachment`. A full worker queue returns `503 delivery_failed`.
+
 #### Response (`201 Created`)
 
 ```json

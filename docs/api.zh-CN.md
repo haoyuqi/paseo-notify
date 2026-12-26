@@ -119,6 +119,8 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 | `conversation` | `object` | 否 | 仅当生效 `clickBehavior` 为 `conversation` 时可用。可选键：`project`、`provider`、`modeId`、`thinkingOptionId`（与 `defaults.conversation` 合并；切换 `provider` 时丢弃默认 provider 的 `modeId`/`thinkingOptionId`）。 |
 | `attachments` | `array` | 否 | 需 `policy.allowedAttachmentTypes` 包含对应 MIME 类型（或兼容配置 `policy.allowAttachments: true`），最多 2 个 `{ name, mime, base64 }`（`name` 为 1–128 字符，不能含 `/`、`\` 或控制字符；`mime` 支持 PNG/JPEG/PDF，解码后 ≤ 4 MiB）。 |
 
+PNG 和 JPEG 在独立工作线程中校验，每边最多 4096 像素，单个文件最多 4 MiB。损坏或尾部带附加数据的文件会被拒绝。存储和预览均使用原图，包含可能存在的 EXIF 定位信息。图片校验失败返回 `400 invalid_attachment`，队列已满返回 `503 delivery_failed`。
+
 #### 响应（`201 Created`）
 
 ```json

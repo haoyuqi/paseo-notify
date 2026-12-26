@@ -38,6 +38,7 @@ Attachments are disabled for every caller by default. To let a caller attach PNG
 
 ### Behavior & Privacy Guarantees
 
+- PNG and JPEG uploads are validated in an isolated worker (4096 pixels per side, 4 MiB per file). Invalid files and files with trailing data are rejected. Storage and previews use the original bytes, including any EXIF location metadata.
 - **Per-type enforcement**: Submissions containing disallowed MIME types are rejected (`403 forbidden_attachment`), including when retrying previously failed events.
 - **Pre-storage PDF checks**: PDF attachments are validated on the server before being saved or charged against delivery quota; malformed, encrypted, oversized, or active/scripted/embedded-content PDFs are rejected (`400 invalid_attachment`).
 - **On-demand multi-platform preview**: On the detail screen, PDF attachments start collapsed so opening a notification does not trigger unnecessary rendering. Select a PDF card to preview pages one at a time with Previous/Next controls, or open the fullscreen multi-page viewer with zoom on desktop, web, iOS, and Android. Raw PDF files stay on your host and are never sent to clients.
