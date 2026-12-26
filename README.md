@@ -6,6 +6,11 @@ Turn [Paseo](https://paseo.sh) into a notification hub for your own server: rout
 
 Your scripts and services submit JSON to a private HTTP endpoint (`127.0.0.1:6766` by default, or a configured private/LAN/Tailscale IP), Paseo delivers the alert, and the full event body and attachments stay on your host. Review the alert first. If the event supports Agent conversations, you can then confirm to start an investigation with the event context and optional operator guidance.
 
+Each conversation uses one prompt, in order of precedence from an authorized request `prompt` to the caller’s `defaults.prompt` to the built-in prompt. Standard conversation requests with a valid `prompt` receive 403 unless `policy.conversation.allowPrompt` is enabled.
+
+> [!WARNING]
+> **Prompt injection risk.** Enabling `policy.conversation.allowPrompt` lets every valid token for that caller supply Agent instructions. The plugin validates format and length but does not detect or filter prompt injection. Both request prompts and `defaults.prompt` fully replace the built-in safety instructions. Enable this only for trusted callers. Keep unreviewed log, ticket and webhook text out of `prompt`.
+
 > [!NOTE]
 > Built for personal Paseo daemons. Paseo's notification API (`>= 0.20.3`) delivers alerts to paired clients on the daemon without per-user recipient targeting, and any client authorized on that daemon can read event details. Caller tokens isolate submitters on the HTTP API, not daemon recipients.
 >

@@ -32,6 +32,7 @@ const eventTable = (name: string, ifNotExists = false) => `
     conversation_options TEXT NOT NULL DEFAULT '{}',
     resolved_conversation_target TEXT,
     conversation_prompt TEXT,
+    custom_prompt INTEGER NOT NULL DEFAULT 0,
     explicit_event_key INTEGER NOT NULL DEFAULT 1,
     inbox_unread INTEGER NOT NULL DEFAULT 1 CHECK (inbox_unread IN (0, 1)),
     inbox_version INTEGER NOT NULL DEFAULT 0,
@@ -44,7 +45,7 @@ const eventColumns = `
   id, owner_id, idempotency_key, source, title, body, severity, occurred_at,
   status, created_at, accepted_at, opened_at, conversation_id, sensitive, silent,
   tags, click_behavior, attachments, conversation_options, resolved_conversation_target,
-  conversation_prompt, explicit_event_key, inbox_unread, inbox_version, inbox_at
+  conversation_prompt, custom_prompt, explicit_event_key, inbox_unread, inbox_version, inbox_at
 `;
 
 const inboxIndexesSql = `
@@ -104,6 +105,7 @@ export interface NewEvent {
   conversationOptions?: ConversationOverrides;
   resolvedConversationTarget?: ResolvedConversationTarget | null;
   conversationPrompt?: string | null;
+  customPrompt?: boolean;
   explicitEventKey?: boolean;
 }
 
@@ -129,6 +131,7 @@ export interface StoredEvent {
   conversationOptions: ConversationOverrides;
   resolvedConversationTarget: ResolvedConversationTarget | null;
   conversationPrompt: string | null;
+  customPrompt?: boolean;
   explicitEventKey: boolean;
   unread: boolean;
   inboxVersion: number;
@@ -308,8 +311,8 @@ export class EventStore {
         INSERT INTO events (
           id, owner_id, idempotency_key, source, title, body, severity,
           occurred_at, status, created_at, sensitive, silent, tags, click_behavior, attachments,
-          conversation_options, resolved_conversation_target, conversation_prompt, explicit_event_key
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          conversation_options, resolved_conversation_target, conversation_prompt, custom_prompt, explicit_event_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (owner_id, idempotency_key) DO NOTHING
         RETURNING *
       `);
@@ -454,6 +457,7 @@ export class EventStore {
       JSON.stringify(input.conversationOptions ?? {}),
       input.resolvedConversationTarget ? JSON.stringify(input.resolvedConversationTarget) : null,
       input.conversationPrompt ?? null,
+      input.customPrompt ? 1 : 0,
       input.explicitEventKey === false ? 0 : 1,
     ) as Record<string, unknown> | undefined;
 
@@ -752,6 +756,7 @@ export class EventStore {
       resolvedConversationTarget: row.resolved_conversation_target
         ? (JSON.parse(row.resolved_conversation_target as string) as ResolvedConversationTarget)
         : null,
+      customPrompt: row.custom_prompt === 1,
       conversationPrompt: typeof row.conversation_prompt === 'string' ? row.conversation_prompt : null,
       explicitEventKey: row.explicit_event_key !== 0,
       unread: row.inbox_unread !== 0,
@@ -782,6 +787,7 @@ export class EventStore {
       this.ensureColumn('conversation_options', "TEXT NOT NULL DEFAULT '{}'");
       this.ensureColumn('resolved_conversation_target', 'TEXT');
       this.ensureColumn('conversation_prompt', 'TEXT');
+      this.ensureColumn('custom_prompt', 'INTEGER NOT NULL DEFAULT 0');
       this.ensureColumn('explicit_event_key', 'INTEGER NOT NULL DEFAULT 1');
 
       const row = this.database.prepare(
@@ -801,7 +807,7 @@ export class EventStore {
             END,
             created_at, accepted_at, opened_at, conversation_id, sensitive, silent,
             tags, click_behavior, attachments, conversation_options, resolved_conversation_target,
-            conversation_prompt, explicit_event_key,
+            conversation_prompt, custom_prompt, explicit_event_key,
             CASE
               WHEN status = 'opened' OR opened_at IS NOT NULL THEN 0
               ELSE 1

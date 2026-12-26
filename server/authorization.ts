@@ -59,7 +59,7 @@ export function authorizeBasicSubmission(
   }
   if (event.clickBehavior === "conversation") {
     const convPolicy = policy.conversation;
-    if (!convPolicy.enabled) {
+    if (!convPolicy.enabled || (event.prompt !== undefined && !convPolicy.allowPrompt)) {
       return deny("forbidden_conversation");
     }
     const requestedProject = event.conversation?.project;
@@ -174,7 +174,7 @@ export function authorizeStoredEventForRetry(
   }
   if (stored.clickBehavior === "conversation") {
     const snapshot = stored.resolvedConversationTarget;
-    if (!snapshot) {
+    if (!snapshot || (stored.customPrompt && !policy.conversation.allowPrompt)) {
       return deny("forbidden_conversation");
     }
     const targetAuth = authorizeResolvedConversationTarget(config, policy, snapshot);
@@ -200,7 +200,9 @@ export function authorizeConversationStart(
   if (!caller || caller.enabled === false) return undefined;
 
   // Fail closed if a snapshotted operator prompt was changed or revoked after submission.
-  if (event.conversationPrompt !== null) {
+  if (event.customPrompt) {
+    if (!caller.policy?.conversation?.allowPrompt) return undefined;
+  } else if (event.conversationPrompt !== null) {
     const currentPrompt = caller.defaults?.prompt ?? null;
     if (currentPrompt !== event.conversationPrompt) return undefined;
   }

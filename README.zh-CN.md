@@ -6,6 +6,11 @@
 
 脚本和服务向私网 HTTP 入口（默认 `127.0.0.1:6766`，可配置内网或 Tailscale 私网 IP）提交 JSON，Paseo 负责送达提醒，完整正文和附件留在你的主机上。先查看通知详情。若通知支持 Agent 对话，确认后即可带着事件上下文和服务端预设指引开始排查。
 
+会话只使用一份提示词，优先顺序为已授权的请求 `prompt` → 调用方 `defaults.prompt` → 插件内置提示词。未开启 `policy.conversation.allowPrompt` 时，标准会话请求传入有效的 `prompt` 会返回 403。
+
+> [!WARNING]
+> **提示词注入风险**。开启 `policy.conversation.allowPrompt` 后，该调用方的所有有效 Token 都能直接提供 Agent 指令。插件校验格式和长度，但不检测或过滤提示词注入。请求提示词和 `defaults.prompt` 都会完全替换内置安全指令。仅对可信调用方开启，切勿将日志、工单或 Webhook 中未经审核的文本拼入 `prompt`。
+
 > [!NOTE]
 > 面向个人 Paseo daemon 设计。Paseo 的通知 API（`>= 0.20.3`）将提醒送达该 daemon 上已配对的客户端，不支持按接收人路由；同一 daemon 上已授权的客户端均可查看事件详情。调用方 Token 隔离的是 HTTP 上报方，而非 daemon 接收端。
 >

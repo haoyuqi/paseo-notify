@@ -50,15 +50,21 @@ $PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
 | `policy.maxSeverity` | `string` | `"critical"` | 允许的最高严重级别（`info < warning < error < critical`）。 |
 | `policy.allowSilentCritical` | `boolean` | `false` | 允许静默投递 `critical` 通知，否则返回 403。 |
 | `policy.requireSensitive` | `boolean` | `false` | 强制所有上报与失败重试升级为 `sensitive: true`。建议第三方 Webhook 均设为 `true`。 |
-| `policy.conversation` | `object` | `{ enabled: false }` | `{ enabled, allowedProjects?, allowedModels?, allowedModeIds? }`。 |
+| `policy.conversation` | `object` | `{ enabled: false }` | `{ enabled, allowPrompt?, allowedProjects?, allowedModels?, allowedModeIds? }`。 |
+| `policy.conversation.allowPrompt` | `boolean` | `false` | 允许可信调用方覆盖默认提示词，需开启会话权限。 |
 | `defaults.source` | `string` | `callerId` | 默认 `source`，必须位于 `policy.allowedSources` 中。 |
 | `defaults.severity` | `string` | `"info"` | 默认严重级别，不得超过 `policy.maxSeverity`。 |
 | `defaults.silent` | `boolean` | `false` | 标准和映射事件的静默投递默认值。标准请求可显式覆盖。 |
 | `defaults.sensitive` | `boolean` | `false` | 默认敏感标记（非强制策略；强制隐私请使用 `policy.requireSensitive: true`）。 |
 | `defaults.clickBehavior` | `string` | `"details"` | 默认 `"details"` 或 `"conversation"`（设为 `"conversation"` 需开启 `policy.conversation.enabled`）。 |
 | `defaults.conversation` | `object` | *（无）* | 默认会话目标 `{ project?, provider?, modeId?, thinkingOptionId? }`，在 `clickBehavior === "conversation"` 时合并（需开启 `policy.conversation.enabled` 且启动时校验策略）。 |
-| `defaults.prompt` | `string` | *（无）* | 服务端可信排查指引（1–4,096 字符，需开启 `policy.conversation.enabled`）。上报时做快照；若在首次创建 Agent 前被修改或移除，创建会 fail-closed 拒绝。永不接受请求体传入。 |
+| `defaults.prompt` | `string` | *（无）* | 服务端可信排查指引（1–4,096 字符，需开启 `policy.conversation.enabled`）。上报时做快照；若在首次创建 Agent 前被修改或移除，创建会 fail-closed 拒绝。仅在请求未指定 `prompt` 时使用。 |
 | `mapping` | `object` | *（无）* | 可选声明式 Webhook 字段映射规则（见下文）。 |
+
+会话只使用一份提示词，优先顺序为已授权的请求 `prompt` → 调用方 `defaults.prompt` → 插件内置提示词。未开启 `policy.conversation.allowPrompt` 时，标准会话请求传入有效的 `prompt` 会返回 403。
+
+> [!WARNING]
+> **提示词注入风险**。开启 `policy.conversation.allowPrompt` 后，该调用方的所有有效 Token 都能直接提供 Agent 指令。插件校验格式和长度，但不检测或过滤提示词注入。请求提示词和 `defaults.prompt` 都会完全替换内置安全指令。仅对可信调用方开启，切勿将日志、工单或 Webhook 中未经审核的文本拼入 `prompt`。
 
 #### 生成 Token 与 `tokenHash`
 
@@ -116,6 +122,7 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 | `silent` | `boolean` | 否 | 仅投递到收件箱，返回 `accepted` 并计为未读，不发送系统推送。照常计入配额和保留期限。重试沿用首次保存的投递模式。 |
 | `sensitive` | `boolean` | 否 | 默认 `defaults.sensitive ?? false`；启用 `policy.requireSensitive: true` 时强制升级为 `true`。 |
 | `clickBehavior` | `string` | 否 | `details` 或 `conversation`，默认 `defaults.clickBehavior ?? "details"`。 |
+| `prompt` | `string` | 否 | 仅限会话，去除首尾空白后 1–4096 个 UTF-16 码元。完全替换 `defaults.prompt`，未开启 `allowPrompt` 返回 403。 |
 | `conversation` | `object` | 否 | 仅当生效 `clickBehavior` 为 `conversation` 时可用。可选键：`project`、`provider`、`modeId`、`thinkingOptionId`（与 `defaults.conversation` 合并；切换 `provider` 时丢弃默认 provider 的 `modeId`/`thinkingOptionId`）。 |
 | `attachments` | `array` | 否 | 需 `policy.allowedAttachmentTypes` 包含对应 MIME 类型（或兼容配置 `policy.allowAttachments: true`），最多 2 个 `{ name, mime, base64 }`（`name` 为 1–128 字符，不能含 `/`、`\` 或控制字符；`mime` 支持 PNG/JPEG/PDF，解码后 ≤ 4 MiB）。 |
 
@@ -161,7 +168,7 @@ B64="$(base64 -w 0 report.png)" # macOS：base64 -i report.png | tr -d '\n'
 | --- | --- | --- |
 | `400` | `invalid_notification` | 标准事件校验失败（JSON 语法错误、重复键或非法查询参数时省略 `code`）。 |
 | `400` | `invalid_mapping_input` | 第三方 Webhook 载荷无法满足调用方 `mapping` 规则。 |
-| `400` | `invalid_conversation_options` | 未授权的全局会话选项、目录不存在，或在 `details` 模式下传入 `conversation`。 |
+| `400` | `invalid_conversation_options` | 未授权的全局会话选项、目录不存在，或在 `details` 模式下传入 `conversation` 或 `prompt`。 |
 | `400` | `invalid_attachment` | 不支持的 MIME、解码超过 4 MiB 或文件魔数不匹配。 |
 | `401` | *（省略）* | 凭据缺失、重复、无效、过期、已吊销或调用方已禁用（含 `WWW-Authenticate: Bearer`）。 |
 | `403` | `forbidden_source` / `forbidden_severity` / `forbidden_silent_critical` / `forbidden_attachment` / `forbidden_conversation` | 已认证调用方超出其 `policy` 权限。 |
