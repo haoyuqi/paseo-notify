@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 2,
+  "enabled": true,
+  "keys": [
+    {
+      "id": "shell01",
+      "tokenHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "policy": {
+    "allowedSources": ["shell-health"],
+    "maxSeverity": "critical",
+    "conversation": {
+      "enabled": true
+    }
+  },
+  "defaults": {
+    "source": "shell-health",
+    "severity": "info",
+    "silent": true,
+    "clickBehavior": "details"
+  }
+}

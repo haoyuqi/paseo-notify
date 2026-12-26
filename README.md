@@ -134,7 +134,7 @@ Standard pushes include the title and up to 120 characters of the body. Confirmi
 ## Documentation
 
 - [User guide and API reference](docs/guide.md) · [Configuration](docs/guide.md#configuration) · [Errors](docs/guide.md#error-responses)
-- [Examples](examples/README.md) — test-validated `config.json` and `callers/*.json` starter files
+- [Caller integrations](examples/README.md) — five open-source tools, a custom Shell script and standalone configuration templates
 - [Security Policy](SECURITY.md) — privacy & push/model boundaries, supported versions, and vulnerability reporting
 
 ## License

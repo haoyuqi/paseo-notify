@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 2,
+  "enabled": true,
+  "keys": [
+    {
+      "id": "airflow01",
+      "tokenHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "policy": {
+    "allowedSources": ["airflow"],
+    "allowedAttachmentTypes": ["application/pdf"],
+    "maxSeverity": "info"
+  },
+  "defaults": {
+    "silent": true,
+    "severity": "info"
+  }
+}

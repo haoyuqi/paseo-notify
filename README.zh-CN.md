@@ -134,7 +134,7 @@
 ## 文档
 
 - [使用指南与 API 参考](docs/guide.zh-CN.md) · [配置](docs/guide.zh-CN.md#配置参考) · [错误码](docs/guide.zh-CN.md#错误码)
-- [配置案例](examples/README.zh-CN.md) — 经自动化测试校验的 `config.json` 与 `callers/*.json` 模板
+- [按调用方接入](examples/README.zh-CN.md) — 五个开源项目、自写 Shell 脚本和独立配置模板
 - [安全策略](SECURITY.md) — 隐私与推送/模型边界、支持版本与漏洞上报方式
 
 ## 许可证
