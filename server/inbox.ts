@@ -51,6 +51,16 @@ export class InboxCoordinator {
     return next;
   }
 
+  markChanged(): void {
+    this.revision += 1;
+    this.cachedSnapshot = null;
+    if (this.subscribers.size === 0) return;
+    const next = this.snapshot();
+    for (const subscriber of this.subscribers) {
+      this.enqueue(subscriber, next);
+    }
+  }
+
   notifyChanged(): InboxSnapshot {
     this.revision += 1;
     this.cachedSnapshot = null;

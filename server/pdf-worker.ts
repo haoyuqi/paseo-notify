@@ -48,9 +48,23 @@ export type PdfWorkerRequest =
 
 export type PdfWorkerResponse =
   | { readonly id: number; readonly ok: true; readonly value: PdfInfoResult | PdfRenderedPage }
-  | { readonly id: number; readonly ok: false; readonly message: string; readonly fatal?: boolean; readonly auditReason?: PdfAuditReason; readonly auditDetail?: string };
+  | {
+      readonly id: number;
+      readonly ok: false;
+      readonly message: string;
+      readonly fatal?: boolean;
+      readonly auditReason?: PdfAuditReason;
+      readonly auditDetail?: string;
+      readonly openKeys?: readonly string[];
+    };
 
-export type WorkerPngEncoder = (rgba: Uint8Array, width: number, height: number, level?: number) => Buffer;
+export type WorkerPngEncoder = (
+  rgba: Uint8Array,
+  width: number,
+  height: number,
+  level?: number,
+  fallback?: { readonly maxBytes: number; readonly level: number },
+) => Buffer;
 export type WorkerAuditFn = (
   bytes: Uint8Array,
 ) => { readonly ok: true } | { readonly ok: false; readonly reason: PdfAuditReason; readonly message: string; readonly detail?: string };
@@ -144,7 +158,10 @@ export function pdfiumWorkerMain(
         m_pPlatform: null,
       });
       return instance;
-    })();
+    })().catch((error) => {
+      pdfiumPromise = undefined;
+      throw error;
+    });
     return pdfiumPromise;
   }
 
@@ -244,7 +261,12 @@ export function pdfiumWorkerMain(
     return { width, height };
   }
 
-  function renderBitmap(pdfium: NativePdfium, pageHandle: number, width: number, height: number): Uint8Array {
+  function renderBitmapToPng(
+    pdfium: NativePdfium,
+    pageHandle: number,
+    width: number,
+    height: number,
+  ): Buffer {
     const byteLength = width * height * 4;
     const ptr = pdfium.wasmExports.malloc(byteLength);
     if (ptr === 0) {
@@ -259,7 +281,13 @@ export function pdfiumWorkerMain(
       pdfium._FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xffffffff);
       const flags = FPDF_ANNOT | FPDF_LCD_TEXT | FPDF_REVERSE_BYTE_ORDER;
       pdfium._FPDF_RenderPageBitmap(bitmap, pageHandle, 0, 0, width, height, 0, flags);
-      return Uint8Array.from(pdfium.HEAPU8.subarray(ptr, ptr + byteLength));
+      return encodePng(
+        pdfium.HEAPU8.subarray(ptr, ptr + byteLength),
+        width,
+        height,
+        1,
+        { maxBytes: data.maxImageBytes, level: 6 },
+      );
     } finally {
       if (bitmap !== 0) pdfium._FPDFBitmap_Destroy(bitmap);
       pdfium.wasmExports.free(ptr);
@@ -278,11 +306,7 @@ export function pdfiumWorkerMain(
     try {
       let target = clampDimensions(pageSize, requestedWidth);
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const rgba = renderBitmap(pdfium, pageHandle, target.width, target.height);
-        let png = encodePng(rgba, target.width, target.height, 1);
-        if (png.length > data.maxImageBytes) {
-          png = encodePng(rgba, target.width, target.height, 6);
-        }
+        const png = renderBitmapToPng(pdfium, pageHandle, target.width, target.height);
         if (png.length <= data.maxImageBytes || target.width <= data.minWidth) {
           if (png.length > data.maxImageBytes) {
             throw new Error("Rendered PDF page exceeds the maximum preview size");
@@ -336,6 +360,7 @@ export function pdfiumWorkerMain(
           ok: false,
           message,
           fatal,
+          ...(!fatal ? { openKeys: [...openDocs.keys()] } : {}),
         };
         port.postMessage(response);
       }

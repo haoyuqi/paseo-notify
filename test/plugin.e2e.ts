@@ -1,6 +1,6 @@
 import { encodeRgbPng } from "../server/png.ts";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, truncate, unlink } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -814,4 +814,77 @@ test("enforces allowedAttachmentTypes per caller, blocks malicious PDF attacks b
   assert.equal(Buffer.from(page0.base64, "base64").subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
   assert.notEqual(page0.base64, page1.base64);
   assert.equal(await runtime.pdfInfo(eventId, 1), undefined);
+});
+
+test("runtime handles missing and truncated attachment files without leaking local paths", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "notify-missing-att-e2e-"));
+  const token = "pn_miss01.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const pngBytes = encodeRgbPng(Buffer.from([12, 34, 56, 255, 78, 90, 12, 255]), 2, 1);
+  const pdfBytes = buildSyntheticPdf(["Missing PDF test"]);
+
+  const config = parseNotifyConfig(
+    { schemaVersion: 2 },
+    {
+      caller: {
+        schemaVersion: 2,
+        keys: [{ id: "miss01", tokenHash: hashToken(token) }],
+        policy: { allowAttachments: true },
+      },
+    },
+  );
+  let activeRuntime = await startRuntime(directory, config, {
+    async send() { return { status: "sent", notificationId: "ok" }; },
+  }, { portOverride: 0 });
+  t.after(async () => {
+    await activeRuntime.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const address = activeRuntime.address!;
+  async function post(body: Record<string, unknown>) {
+    const response = await fetch(`http://${address.host}:${address.port}/v1/notifications`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  }
+
+  const submitted = await post({
+    title: "With attachments",
+    body: "Both image and PDF",
+    silent: true,
+    attachments: [
+      { name: "img.png", mime: "image/png", base64: pngBytes.toString("base64") },
+      { name: "doc.pdf", mime: "application/pdf", base64: pdfBytes.toString("base64") },
+    ],
+  });
+  assert.equal(submitted.status, 201);
+  const eventId = String(submitted.body.id);
+
+  // Restart runtime so PDF info/worker caches are cold.
+  await activeRuntime.close();
+  activeRuntime = await startRuntime(directory, config, {
+    async send() { return { status: "sent", notificationId: "ok" }; },
+  }, { portOverride: 0 });
+
+  const files = await readdir(join(directory, "attachments"));
+  assert.equal(files.length, 2);
+
+  // Truncate the image attachment to 10 bytes and read past EOF (offset < file.size, count === 0).
+  const imgDetail = activeRuntime.detail(eventId)?.attachments[0];
+  assert.ok(imgDetail && imgDetail.size > 10);
+  const imgPath = join(directory, "attachments", imgDetail.sha256);
+  await truncate(imgPath, 10);
+  assert.equal(activeRuntime.attachment(eventId, 0, 10, 1024), undefined);
+
+  // Delete both files on disk -> attachment(), pdfInfo(), pdfPage() return undefined cleanly.
+  await unlink(imgPath);
+  const pdfDetail = activeRuntime.detail(eventId)?.attachments[1];
+  assert.ok(pdfDetail);
+  await unlink(join(directory, "attachments", pdfDetail.sha256));
+
+  assert.equal(activeRuntime.attachment(eventId, 0, 0, 1024), undefined);
+  assert.equal(await activeRuntime.pdfInfo(eventId, 1), undefined);
+  assert.equal(await activeRuntime.pdfPage(eventId, 1, 0, 640), undefined);
 });

@@ -528,3 +528,48 @@ test("partial indexes cover severity, unread-source, failed counts, retention, a
     assert.equal(readCalls, 2);
   });
 });
+
+test("InboxCoordinator.markChanged skips eager readCounts when there are no subscribers, and pushes when subscribed", async () => {
+  let unreadCount = 1;
+  let readCalls = 0;
+  const coordinator = new InboxCoordinator(() => {
+    readCalls += 1;
+    return { unreadCount, hasCriticalUnread: false };
+  });
+
+  // Prime snapshot cache at revision 0.
+  assert.equal(coordinator.snapshot().revision, 0);
+  assert.equal(readCalls, 1);
+
+  // With 0 subscribers, markChanged() bumps revision and invalidates cache without querying counts.
+  unreadCount = 2;
+  coordinator.markChanged();
+  assert.equal(readCalls, 1);
+
+  const after = coordinator.snapshot();
+  assert.equal(readCalls, 2);
+  assert.equal(after.revision, 1);
+  assert.equal(after.unreadCount, 2);
+
+  // With an active subscriber, markChanged() reads counts and pushes the updated snapshot.
+  const received: InboxSnapshot[] = [];
+  const controller = new AbortController();
+  const sub = coordinator.serveSubscription({
+    signal: controller.signal,
+    push: async (snap) => { received.push(snap); },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(received.length, 1);
+
+  unreadCount = 3;
+  coordinator.markChanged();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(readCalls, 3);
+  assert.equal(received.length, 2);
+  assert.equal(received[1]?.revision, 2);
+  assert.equal(received[1]?.unreadCount, 3);
+
+  controller.abort();
+  await sub;
+  coordinator.close();
+});

@@ -162,7 +162,7 @@ export async function startRuntime(
       }
       const accepted = store.markAccepted(event.ownerId, event.id);
       if (!accepted?.acceptedAt) throw new Error("Notification acceptance was not persisted");
-      inbox.notifyChanged();
+      inbox.markChanged();
       return accepted;
     }).finally(() => deliveryAttempts.delete(event.id));
 
@@ -347,7 +347,7 @@ export async function startRuntime(
         config.retentionDays ?? 30,
         now,
         new Set(deliveryAttempts.keys()),
-        () => inbox.notifyChanged(),
+        () => inbox.markChanged(),
       );
     } catch {
       console.warn("Paseo Notify retention sweep failed");
@@ -384,7 +384,7 @@ export async function startRuntime(
       }
       const after = store.markOpened(before.ownerId, id, expectedInboxVersion);
       if (after && (before.status !== after.status || before.unread !== after.unread)) {
-        inbox.notifyChanged();
+        inbox.markChanged();
       }
       return after;
     },
@@ -432,7 +432,7 @@ export async function startRuntime(
     saveConversation(event: StoredEvent, agentId: string) {
       const updated = store.associateConversation(event.ownerId, event.id, agentId);
       if (updated && !event.conversationId && updated.conversationId) {
-        inbox.notifyChanged();
+        inbox.markChanged();
       }
     },
     async startConversation(
@@ -461,7 +461,7 @@ export async function startRuntime(
           createAgent,
           (id) => {
             const updated = store.associateConversation(event.ownerId, event.id, id);
-            if (updated?.conversationId) inbox.notifyChanged();
+            if (updated?.conversationId) inbox.markChanged();
           },
           {
             locale: options?.locale,
@@ -487,9 +487,16 @@ export async function startRuntime(
       const length = Math.min(maximum, file.size - offset);
       if (length === 0) return { base64: "", done: true };
       const chunk = Buffer.allocUnsafe(length);
-      const fd = openSync(join(attachmentDirectory, file.sha256), "r");
+      let fd: number;
+      try {
+        fd = openSync(join(attachmentDirectory, file.sha256), "r");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return undefined;
+        throw new Error("Attachment could not be read");
+      }
       try {
         const count = readSync(fd, chunk, 0, length, offset);
+        if (count === 0) return undefined;
         return { base64: chunk.subarray(0, count).toString("base64"), done: offset + count === file.size };
       } finally {
         closeSync(fd);
@@ -499,13 +506,23 @@ export async function startRuntime(
       const file = store.getAttachmentsById(id)?.[index];
       if (!file || file.mime !== "application/pdf") return undefined;
       const filePath = join(attachmentDirectory, file.sha256);
-      return pdfRenderer.info(file.sha256, () => readFileSync(filePath));
+      try {
+        return await pdfRenderer.info(file.sha256, () => readFileSync(filePath));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return undefined;
+        throw error;
+      }
     },
     async pdfPage(id: string, index: number, page: number, width: number) {
       const file = store.getAttachmentsById(id)?.[index];
       if (!file || file.mime !== "application/pdf") return undefined;
       const filePath = join(attachmentDirectory, file.sha256);
-      return pdfRenderer.renderPage(file.sha256, () => readFileSync(filePath), page, width);
+      try {
+        return await pdfRenderer.renderPage(file.sha256, () => readFileSync(filePath), page, width);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return undefined;
+        throw error;
+      }
     },
     async close() {
       clearInterval(retentionTimer);
