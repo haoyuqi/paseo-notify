@@ -1,0 +1,30 @@
+name: Latest Paseo compatibility
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  newest-paseo:
+    name: Latest Paseo compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm ci
+      - name: Check latest released Paseo daemon
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PASEO_NOTIFY_TEST_CLI_VERSION="$(npm view @getpaseo/cli@latest version)"
+          bash test/run-isolated-daemon.sh
