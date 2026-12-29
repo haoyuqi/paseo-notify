@@ -1,0 +1,21 @@
+name: Manual full test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-full-test-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  full-suite:
+    name: Full notification acceptance
+    uses: ./.github/workflows/ci.yml
+    with:
+      include_mobile: true
+
+  newest-paseo:
+    uses: ./.github/workflows/newest-paseo.yml
