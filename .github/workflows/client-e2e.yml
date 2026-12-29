@@ -124,5 +124,6 @@ jobs:
         with:
           name: android-maestro-debug
           path: ${{ runner.temp }}/maestro-debug
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
