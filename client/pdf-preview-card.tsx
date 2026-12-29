@@ -79,10 +79,11 @@ function ModalPdfPage({
 
   const pageBox = (
     <View
+      testID={`pdf-modal-page-box-${attachmentIndex}-${pageIndex}`}
       style={{
         width: displayWidth,
         height: displayHeight,
-        backgroundColor: "#ffffff",
+        backgroundColor: colors.surface1,
         borderRadius: 4,
         borderWidth: 1,
         borderColor: colors.border,
@@ -97,11 +98,20 @@ function ModalPdfPage({
             {t("pdfError")}
           </Text>
           <Pressable
+            testID={`pdf-modal-retry-${attachmentIndex}-${pageIndex}`}
             accessibilityRole="button"
             onPress={() => setRetry((count) => count + 1)}
-            style={{ marginTop: 10, paddingHorizontal: 12, paddingVertical: 6 }}
+            style={({ pressed }) => ({
+              marginTop: 10,
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: pressed ? colors.surface0 : "transparent",
+            })}
           >
-            <Text style={{ color: colors.accent, fontWeight: "500" }}>{t("pdfRetry")}</Text>
+            <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "500" }}>{t("pdfRetry")}</Text>
           </Pressable>
         </View>
       ) : rendered ? (
@@ -407,20 +417,22 @@ export function PdfAttachmentPreview({
                   if (infoError) setInfoRetry((count) => count + 1);
                   else setPageRetry((count) => count + 1);
                 }}
-                style={{
+                style={({ pressed }) => ({
                   marginTop: 10,
                   paddingHorizontal: 12,
                   paddingVertical: 8,
                   borderRadius: 8,
                   borderWidth: 1,
                   borderColor: colors.border,
-                }}
+                  backgroundColor: pressed ? colors.surface1 : "transparent",
+                })}
               >
                 <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "500" }}>{t("pdfRetry")}</Text>
               </Pressable>
             </View>
           ) : info && pageData ? (
             <Pressable
+              testID={`pdf-inline-page-box-${attachmentIndex}`}
               accessibilityRole="button"
               accessibilityLabel={t("pdfFullscreen")}
               onPress={() => {
@@ -430,7 +442,7 @@ export function PdfAttachmentPreview({
               style={{
                 width: inlineFrame.width,
                 height: inlineFrame.height,
-                backgroundColor: "#ffffff",
+                backgroundColor: colors.surface1,
                 borderRadius: 4,
                 borderWidth: 1,
                 borderColor: colors.border,

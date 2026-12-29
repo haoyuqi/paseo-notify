@@ -66,9 +66,10 @@ function screenProps(overrides: {
   platform?: "ios" | "android" | "web";
   hostId?: string;
   eventId?: string;
+  colors?: Partial<PluginScreenProps["theme"]["colors"]>;
 } = {}) {
   return {
-    theme: { colors: {} },
+    theme: { colors: overrides.colors ?? {} },
     layout: { compact: overrides.compact ?? true, platform: overrides.platform ?? "web" },
     host: { id: overrides.hostId ?? "first" },
     params: { eventId: overrides.eventId ?? event.id },
@@ -1002,4 +1003,103 @@ test("EventDetailScreen passes the full body to Markdown without caller configur
   assert.equal(markdownNodes.length, 1);
   assert.equal(markdownNodes[0]?.props["data-markdown"], "true");
   assert.equal(markdownNodes[0]?.children.join(""), mdBody);
+});
+
+test("PDF preview containers and loading/error states follow host theme tokens without hardcoded white", async (t) => {
+  const darkColors: PluginScreenProps["theme"]["colors"] = {
+    surface0: "#0f1115",
+    surface1: "#181b22",
+    surface2: "#222733",
+    border: "#2e3442",
+    foreground: "#f2f4f8",
+    foregroundMuted: "#9aa4b5",
+    accent: "#5b9cff",
+    accentForeground: "#0b1020",
+    statusSuccess: "#34d399",
+    statusWarning: "#fbbf24",
+    statusDanger: "#f87171",
+  };
+
+  handlers.set("event.detail-v2", async () => ({
+    ok: true,
+    event: {
+      ...event,
+      body: "PDF theme check",
+      occurredAt: event.inboxAt,
+      tags: [],
+      status: "opened",
+      unread: false,
+      attachments: [{ name: "report.pdf", mime: "application/pdf", size: 8192 }],
+    },
+  }));
+  handlers.set("event.pdf-info", async () => ({
+    pageCount: 2,
+    pages: [
+      { width: 612, height: 792 },
+      { width: 612, height: 792 },
+    ],
+  }));
+
+  let modalOpened = false;
+  let resolvePendingModalPage!: (value: { base64: string; mime: "image/png"; width: number; height: number }) => void;
+  let modalPage1Attempts = 0;
+  handlers.set("event.pdf-page", async (input: unknown) => {
+    const { page, width } = input as { page: number; width: number };
+    if (modalOpened && page === 0) {
+      return new Promise((resolve) => {
+        resolvePendingModalPage = resolve;
+      });
+    }
+    if (modalOpened && page === 1) {
+      modalPage1Attempts += 1;
+      if (modalPage1Attempts === 1) throw new Error("modal render failure");
+    }
+    return {
+      base64: page === 0 ? "UEFHRTA=" : "UEFHRTE=",
+      mime: "image/png" as const,
+      width,
+      height: Math.round(width * (792 / 612)),
+    };
+  });
+
+  const tree = await render(
+    t,
+    createElement(EventDetailScreen, screenProps({ platform: "web", compact: false, colors: darkColors })),
+  );
+
+  // Expand inline PDF preview and verify container uses host surface/border tokens.
+  await act(async () => tree.root.findByProps({ testID: "pdf-expand-0" }).props.onPress());
+  const inlineBox = tree.root.findByProps({ testID: "pdf-inline-page-box-0" });
+  assert.equal(inlineBox.props.style.backgroundColor, darkColors.surface1);
+  assert.equal(inlineBox.props.style.borderColor, darkColors.border);
+  assert.doesNotMatch(JSON.stringify(tree.toJSON()), /#ffffff/i);
+
+  // Open fullscreen modal: page 0 is loading, page 1 fails on first attempt.
+  modalOpened = true;
+  await act(async () => tree.root.findByProps({ testID: "pdf-fullscreen-open-0" }).props.onPress());
+  const modalBox0 = tree.root.findByProps({ testID: "pdf-modal-page-box-0-0" });
+  assert.equal(modalBox0.props.style.backgroundColor, darkColors.surface1);
+  assert.equal(modalBox0.props.style.borderColor, darkColors.border);
+  const loadingLabel = modalBox0.findByType("span");
+  assert.equal(loadingLabel.props.style.color, darkColors.foregroundMuted);
+
+  const modalBox1 = tree.root.findByProps({ testID: "pdf-modal-page-box-0-1" });
+  assert.equal(modalBox1.props.style.backgroundColor, darkColors.surface1);
+  assert.equal(modalBox1.props.style.borderColor, darkColors.border);
+  const alertText = modalBox1.findByProps({ accessibilityRole: "alert" });
+  assert.equal(alertText.props.style.color, darkColors.statusDanger);
+  const modalRetry = tree.root.findByProps({ testID: "pdf-modal-retry-0-1" });
+  assert.equal(modalRetry.props.style({ pressed: false }).borderColor, darkColors.border);
+  assert.equal(modalRetry.props.style({ pressed: true }).backgroundColor, darkColors.surface0);
+  assert.equal(modalRetry.findByType("span").props.style.color, darkColors.accent);
+  assert.doesNotMatch(JSON.stringify(tree.toJSON()), /#ffffff/i);
+
+  // Resolve loading page 0 and retry failed page 1; both render images inside theme-adapted containers.
+  await act(async () => {
+    resolvePendingModalPage({ base64: "UEFHRTA=", mime: "image/png", width: 1200, height: 1553 });
+  });
+  await act(async () => modalRetry.props.onPress());
+  assert.ok(tree.root.findByProps({ testID: "pdf-modal-page-0-0" }));
+  assert.ok(tree.root.findByProps({ testID: "pdf-modal-page-0-1" }));
+  assert.doesNotMatch(JSON.stringify(tree.toJSON()), /#ffffff/i);
 });
