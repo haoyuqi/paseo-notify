@@ -143,6 +143,8 @@ export class IngressLimiter {
     for (const [ip, entry] of this.authFailuresByIp) {
       if (entry.lastSeen <= expiryCutoff) {
         this.authFailuresByIp.delete(ip);
+      } else {
+        break;
       }
     }
   }

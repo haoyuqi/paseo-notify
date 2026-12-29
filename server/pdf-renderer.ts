@@ -57,7 +57,7 @@ const WORKER_SOURCE = `
 import { parentPort, workerData } from "node:worker_threads";
 import * as zlib from "node:zlib";
 const encodeRgbPng = ${encodeRgbPng.toString()};
-const encodePng = (rgba, width, height, level = 1) => encodeRgbPng(rgba, width, height, zlib, level);
+const encodePng = (rgba, width, height, level = 1, fallback) => encodeRgbPng(rgba, width, height, zlib, level, fallback);
 const inflateBounded = (input, maxOutputLength) => zlib.inflateSync(input, { maxOutputLength });
 const runPdfSecurityAudit = ${runPdfSecurityAudit.toString()};
 const auditPdf = (bytes) => runPdfSecurityAudit(bytes, {
@@ -269,6 +269,8 @@ export function createPdfRenderer(options: PdfRendererOptions = {}): PdfRenderer
       } else {
         if (response.fatal) {
           terminateWorker();
+        } else if (response.openKeys) {
+          workerOpenedKeys = new Set(response.openKeys);
         }
         const err = response.auditReason
           ? new PdfAuditError(response.auditReason, response.message, response.auditDetail)
@@ -323,7 +325,14 @@ export function createPdfRenderer(options: PdfRendererOptions = {}): PdfRenderer
             const current = running;
             running = undefined;
             clearTimeout(current.timer);
-            next.reject(error instanceof Error ? error : new Error("Attachment could not be read"));
+            const code = typeof (error as NodeJS.ErrnoException | null)?.code === "string"
+              ? (error as NodeJS.ErrnoException).code
+              : undefined;
+            const sanitized = Object.assign(
+              new Error(code === "ENOENT" ? "Attachment not found" : "Attachment could not be read"),
+              code ? { code } : {},
+            );
+            next.reject(sanitized);
             pump();
             return;
           }
