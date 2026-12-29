@@ -129,6 +129,8 @@ function HostInbox({
   const refreshing = useRef(false);
   const requestSeq = useRef(0);
   const loadedSnapshotRef = useRef<InboxSnapshot | null>(null);
+  const pendingSnapshotRef = useRef<InboxSnapshot | null>(null);
+  const hasAttemptedInitialFetchRef = useRef(false);
   const refreshTriggerRef = useRef<() => void>(() => {});
 
   const retainOpenedItem = useCallback((eventId: string, inboxVersion: number | undefined, sessionId: number) => {
@@ -168,12 +170,14 @@ function HostInbox({
   const fetchFirstPage = useCallback(
     async (options?: { silent?: boolean }) => {
       const seq = (requestSeq.current += 1);
+      hasAttemptedInitialFetchRef.current = true;
       refreshing.current = true;
       setLoadingMore(false);
       if (!options?.silent) {
         setLoading(true);
         setLoadError(false);
       }
+      let needsFollowUpRefresh = false;
       try {
         const result = await refreshInboxPages(
           loadedItems.current,
@@ -199,6 +203,16 @@ function HostInbox({
         setLoadedFilters(filters);
         setLoadError(false);
 
+        const pending = pendingSnapshotRef.current;
+        pendingSnapshotRef.current = null;
+        if (pending) {
+          const reconciled = reconcileInboxSnapshot(result.summary, pending);
+          if (reconciled.changed) {
+            loadedSnapshotRef.current = reconciled.snapshot;
+            needsFollowUpRefresh = true;
+          }
+        }
+
         // If the user opened an unread item in this session (including on narrow screen
         // before returning, or when live refresh beats the detail callback) and the server
         // now omits it from the unread list, retain it in-place as read.
@@ -217,12 +231,16 @@ function HostInbox({
         }
       } catch {
         if (requestSeq.current !== seq) return;
+        pendingSnapshotRef.current = null;
         setLoadError(true);
       } finally {
         if (requestSeq.current === seq) {
           refreshing.current = false;
           setLoading(false);
         }
+      }
+      if (needsFollowUpRefresh && requestSeq.current === seq) {
+        void fetchFirstPage({ silent: true });
       }
     },
     [listEvents, filters],
@@ -277,6 +295,10 @@ function HostInbox({
 
   // Live subscription: reconcile snapshot and refresh loaded pages on new revision/epoch.
   const onInboxUpdate = useCallback((incoming: InboxSnapshot) => {
+    if (loadedSnapshotRef.current === null && (refreshing.current || !hasAttemptedInitialFetchRef.current)) {
+      pendingSnapshotRef.current = reconcileInboxSnapshot(pendingSnapshotRef.current, incoming).snapshot;
+      return;
+    }
     const reconciled = reconcileInboxSnapshot(loadedSnapshotRef.current, incoming);
     if (!reconciled.changed) return;
     loadedSnapshotRef.current = reconciled.snapshot;

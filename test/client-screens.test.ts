@@ -11,13 +11,16 @@ import { handlers, publish, setHosts, setLocale } from "./client-host.ts";
 // Resolve only the host imports and the extensionless paths used by the
 // client bundle. The server and RPC contracts keep their real implementations.
 const host = new URL("./client-host.ts", import.meta.url).href;
+const hostOverride = new URL("./client-host.ts?override=1", import.meta.url).href;
 const client = new URL("../client/", import.meta.url).href;
 const entry = new URL("../index.client.tsx", import.meta.url).href;
+let subscriptionStatus: "open" | "closed" | "error" = "open";
+Object.assign(globalThis, { __getTestSubscriptionStatus: () => subscriptionStatus });
 const hooks = registerHooks({
   resolve(specifier, context, next) {
     if (context.parentURL && (context.parentURL === entry || context.parentURL.startsWith(client))) {
       if (["react-native", "@getpaseo/plugin/client", "@getpaseo/plugin/client/ui"].includes(specifier)) {
-        return { url: host, shortCircuit: true };
+        return { url: hostOverride, shortCircuit: true };
       }
       if (specifier.startsWith(".") && !specifier.endsWith(".ts")) {
         specifier += existsSync(new URL(specifier + ".ts", context.parentURL)) ? ".ts" : ".tsx";
@@ -26,6 +29,13 @@ const hooks = registerHooks({
     return next(specifier, context);
   },
   load(url, context, next) {
+    if (url === hostOverride) {
+      return {
+        format: "module",
+        source: `export * from ${JSON.stringify(host)};\nimport { useSubscription as baseUseSubscription } from ${JSON.stringify(host)};\nexport function useSubscription(contract, input, onUpdate) {\n  const state = baseUseSubscription(contract, input, onUpdate);\n  return { ...state, status: globalThis.__getTestSubscriptionStatus() };\n}\n`,
+        shortCircuit: true,
+      };
+    }
     if (url !== entry && !(url.startsWith(client) && url.endsWith(".tsx"))) return next(url, context);
     const { outputText } = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
       fileName: url,
@@ -84,6 +94,7 @@ async function render(t: TestContext, element: ReactElement) {
     await act(async () => tree.unmount());
     handlers.clear();
     setHosts([]);
+    subscriptionStatus = "open";
   });
   return tree;
 }
@@ -1102,4 +1113,230 @@ test("PDF preview containers and loading/error states follow host theme tokens w
   assert.ok(tree.root.findByProps({ testID: "pdf-modal-page-0-0" }));
   assert.ok(tree.root.findByProps({ testID: "pdf-modal-page-0-1" }));
   assert.doesNotMatch(JSON.stringify(tree.toJSON()), /#ffffff/i);
+});
+
+test("sidebar ignores stale inbox-summary responses from a previous host after switching hosts", async (t) => {
+  let resolveHostA!: (value: unknown) => void;
+  const hostAPromise = new Promise((resolve) => { resolveHostA = resolve; });
+  let callIndex = 0;
+  handlers.set("event.inbox-summary", async () => {
+    callIndex += 1;
+    if (callIndex === 1) return hostAPromise;
+    return { epoch: "host-b", revision: 1, unreadCount: 2, hasCriticalUnread: false };
+  });
+
+  const tree = await render(
+    t,
+    createElement(NotificationsSidebarItem, screenProps({ hostId: "host-a" }) as unknown as PluginSidebarItemProps),
+  );
+
+  // Switch to host-b before host-a's slow RPC resolves.
+  await act(async () => {
+    tree.update(
+      createElement(NotificationsSidebarItem, screenProps({ hostId: "host-b" }) as unknown as PluginSidebarItemProps),
+    );
+  });
+  assert.deepEqual(tree.root.findByType("span").children, ["2"]);
+
+  // Slow host-a response resolves with a different epoch and higher count; must not overwrite host-b.
+  await act(async () => {
+    resolveHostA({ epoch: "host-a", revision: 99, unreadCount: 42, hasCriticalUnread: true });
+    await Promise.resolve();
+  });
+  assert.deepEqual(tree.root.findByType("span").children, ["2"]);
+});
+
+test("sidebar switching from an offline host to an online host does not fire a duplicate inbox-summary RPC", async (t) => {
+  let summaryCalls = 0;
+  handlers.set("event.inbox-summary", async () => {
+    summaryCalls += 1;
+    return { epoch: "e1", revision: summaryCalls, unreadCount: summaryCalls, hasCriticalUnread: false };
+  });
+
+  setHosts([
+    { serverId: "host-a", status: "offline" },
+    { serverId: "host-b", status: "online" },
+  ]);
+
+  const tree = await render(
+    t,
+    createElement(NotificationsSidebarItem, screenProps({ hostId: "host-a" }) as unknown as PluginSidebarItemProps),
+  );
+  assert.equal(summaryCalls, 1);
+
+  // Switching from offline host-a to online host-b should fire exactly one summary RPC for host-b.
+  await act(async () => {
+    tree.update(
+      createElement(NotificationsSidebarItem, screenProps({ hostId: "host-b" }) as unknown as PluginSidebarItemProps),
+    );
+  });
+  assert.equal(summaryCalls, 2);
+
+  // Transitioning host-b offline -> online still reconciles once.
+  setHosts([
+    { serverId: "host-a", status: "offline" },
+    { serverId: "host-b", status: "offline" },
+  ]);
+  await act(async () => {
+    tree.update(
+      createElement(NotificationsSidebarItem, screenProps({ hostId: "host-b" }) as unknown as PluginSidebarItemProps),
+    );
+  });
+  assert.equal(summaryCalls, 2);
+
+  setHosts([
+    { serverId: "host-a", status: "offline" },
+    { serverId: "host-b", status: "online" },
+  ]);
+  await act(async () => {
+    tree.update(
+      createElement(NotificationsSidebarItem, screenProps({ hostId: "host-b" }) as unknown as PluginSidebarItemProps),
+    );
+  });
+  assert.equal(summaryCalls, 3);
+});
+
+test("sidebar fallback polls repeatedly while subscription is closed or errored and stops on recovery or unmount", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  let summaryCalls = 0;
+  handlers.set("event.inbox-summary", async () => {
+    summaryCalls += 1;
+    return { epoch: "e1", revision: summaryCalls, unreadCount: summaryCalls, hasCriticalUnread: false };
+  });
+
+  setHosts([{ serverId: "first", status: "online" }]);
+  subscriptionStatus = "closed";
+
+  const tree = await render(
+    t,
+    createElement(NotificationsSidebarItem, screenProps({ hostId: "first" }) as unknown as PluginSidebarItemProps),
+  );
+  assert.equal(summaryCalls, 1);
+
+  // Multiple 5s ticks should poll repeatedly (not one-shot).
+  for (let expected = 2; expected <= 4; expected += 1) {
+    await act(async () => {
+      t.mock.timers.tick(5_000);
+      await Promise.resolve();
+    });
+    assert.equal(summaryCalls, expected);
+  }
+
+  // Subscription recovers -> polling stops.
+  subscriptionStatus = "open";
+  await act(async () => {
+    tree.update(
+      createElement(NotificationsSidebarItem, screenProps({ hostId: "first" }) as unknown as PluginSidebarItemProps),
+    );
+  });
+  await act(async () => {
+    t.mock.timers.tick(15_000);
+    await Promise.resolve();
+  });
+  assert.equal(summaryCalls, 4);
+
+  // Subscription enters error state -> polling resumes repeatedly.
+  subscriptionStatus = "error";
+  await act(async () => {
+    tree.update(
+      createElement(NotificationsSidebarItem, screenProps({ hostId: "first" }) as unknown as PluginSidebarItemProps),
+    );
+  });
+  for (let expected = 5; expected <= 6; expected += 1) {
+    await act(async () => {
+      t.mock.timers.tick(5_000);
+      await Promise.resolve();
+    });
+    assert.equal(summaryCalls, expected);
+  }
+
+  // Unmount stops polling cleanly.
+  await act(async () => tree.unmount());
+  await act(async () => {
+    t.mock.timers.tick(15_000);
+    await Promise.resolve();
+  });
+  assert.equal(summaryCalls, 6);
+});
+
+test("inbox deduplicates initial event.list RPC when initial subscription snapshot arrives in flight", async (t) => {
+  let resolveInitial!: (value: unknown) => void;
+  const initialPromise = new Promise((resolve) => { resolveInitial = resolve; });
+  let listCalls = 0;
+
+  handlers.set("event.list", async () => {
+    listCalls += 1;
+    if (listCalls === 1) return initialPromise;
+    return { items: [secondEvent], summary, nextCursor: null };
+  });
+
+  const tree = await render(t, createElement(NotificationListScreen, screenProps()));
+  assert.equal(listCalls, 1);
+
+  // Initial subscription snapshot arrives while initial event.list is still in flight.
+  await act(async () => publish(summary));
+  assert.equal(listCalls, 1);
+
+  // Initial event.list resolves with matching summary -> no duplicate RPC.
+  await act(async () => {
+    resolveInitial({ items: [secondEvent], summary, nextCursor: null });
+    await Promise.resolve();
+  });
+  assert.equal(listCalls, 1);
+  assert.match(JSON.stringify(tree.toJSON()), /Build finished/);
+});
+
+test("inbox refreshes after initial fetch completes when a newer revision or epoch arrives while initial fetch is in flight", async (t) => {
+  // Case 1: newer revision arrives while initial fetch is in flight.
+  let resolveFirst!: (value: unknown) => void;
+  const firstPromise = new Promise((resolve) => { resolveFirst = resolve; });
+  let revCalls = 0;
+  const rev2Summary = { ...summary, revision: 2, unreadCount: 2 };
+
+  handlers.set("event.list", async () => {
+    revCalls += 1;
+    if (revCalls === 1) return firstPromise;
+    return { items: [secondEvent], summary: rev2Summary, nextCursor: null };
+  });
+
+  const revTree = await render(t, createElement(NotificationListScreen, screenProps({ hostId: "rev-host" })));
+  assert.equal(revCalls, 1);
+
+  // Initial snapshot followed by a newer revision while initial fetch is still pending.
+  await act(async () => publish(summary));
+  await act(async () => publish(rev2Summary));
+  assert.equal(revCalls, 1);
+
+  // Initial fetch resolves with older revision 1 -> triggers follow-up refresh to revision 2.
+  await act(async () => {
+    resolveFirst({ items: [event], summary, nextCursor: null });
+    await Promise.resolve();
+  });
+  assert.equal(revCalls, 2);
+  assert.match(JSON.stringify(revTree.toJSON()), /Build finished/);
+
+  // Case 2: newer epoch (daemon restart) arrives while initial fetch is in flight.
+  let resolveEpochFirst!: (value: unknown) => void;
+  const epochFirstPromise = new Promise((resolve) => { resolveEpochFirst = resolve; });
+  let epochCalls = 0;
+  const restartedSummary = { epoch: "restart", revision: 0, unreadCount: 1, hasCriticalUnread: false };
+
+  handlers.set("event.list", async () => {
+    epochCalls += 1;
+    if (epochCalls === 1) return epochFirstPromise;
+    return { items: [secondEvent], summary: restartedSummary, nextCursor: null };
+  });
+
+  const epochTree = await render(t, createElement(NotificationListScreen, screenProps({ hostId: "epoch-host" })));
+  assert.equal(epochCalls, 1);
+
+  await act(async () => publish(restartedSummary));
+  assert.equal(epochCalls, 1);
+
+  await act(async () => {
+    resolveEpochFirst({ items: [event], summary: { ...summary, revision: 5 }, nextCursor: null });
+    await Promise.resolve();
+  });
+  assert.equal(epochCalls, 2);
+  assert.match(JSON.stringify(epochTree.toJSON()), /Build finished/);
 });
