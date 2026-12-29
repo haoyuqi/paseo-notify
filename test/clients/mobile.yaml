@@ -6,10 +6,32 @@ appId: sh.paseo
       all: allow
 - extendedWaitUntil:
     visible:
-      id: "welcome-direct-connection"
+      id: "welcome-connect-manually|welcome-direct-connection"
     timeout: 60000
-- tapOn:
-    id: "welcome-direct-connection"
+- runFlow:
+    when:
+      visible:
+        id: "welcome-connect-manually"
+    commands:
+      - tapOn:
+          id: "welcome-connect-manually"
+      - extendedWaitUntil:
+          visible:
+            id: "add-host-method-direct"
+          timeout: 10000
+      - tapOn:
+          id: "add-host-method-direct"
+- runFlow:
+    when:
+      visible:
+        id: "welcome-direct-connection"
+    commands:
+      - tapOn:
+          id: "welcome-direct-connection"
+- extendedWaitUntil:
+    visible:
+      id: "direct-host-input"
+    timeout: 10000
 - tapOn:
     id: "direct-host-input"
 - inputText: "${DAEMON_ENDPOINT}"

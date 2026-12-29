@@ -51,7 +51,7 @@ if run_maestro 1; then
 fi
 
 dump_android_diagnostics "attempt 1"
-if grep -q 'welcome-direct-connection' "$maestro_log" && ! grep -q 'direct-host-submit' "$maestro_log"; then
+if grep -qE 'welcome-connect-manually|welcome-direct-connection' "$maestro_log" && ! grep -q 'direct-host-submit' "$maestro_log"; then
   echo "Retrying Maestro once after pre-connection welcome screen timeout..."
   adb shell am force-stop sh.paseo >/dev/null 2>&1 || true
   prepare_android_screen
