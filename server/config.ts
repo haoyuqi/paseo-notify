@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { linkSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { attachmentConfigSchema, callerCategoriesSchema, legacyMimes, resolveAttachmentSubtypes } from "./attachment-policy.ts";
 import { z } from "zod";
 import {
   callerMappingSchema,
@@ -18,9 +19,6 @@ export const CURRENT_SCHEMA_VERSION = 2;
 
 export const SEVERITY_VALUES = ["info", "warning", "error", "critical"] as const;
 export type Severity = (typeof SEVERITY_VALUES)[number];
-
-export const ATTACHMENT_TYPE_VALUES = ["image/png", "image/jpeg", "application/pdf"] as const;
-export type AttachmentType = (typeof ATTACHMENT_TYPE_VALUES)[number];
 
 export const SEVERITY_RANK: Readonly<Record<Severity, number>> = {
   info: 0,
@@ -68,7 +66,8 @@ const callerConversationPolicySchema = z.strictObject({
 const callerPolicySchema = z.strictObject({
   allowedSources: z.array(sourceString).min(1).optional(),
   allowAttachments: z.boolean().optional(),
-  allowedAttachmentTypes: z.array(z.enum(ATTACHMENT_TYPE_VALUES)).min(1).optional(),
+  allowedAttachmentCategories: callerCategoriesSchema.optional(),
+  allowedAttachmentTypes: z.array(z.enum(legacyMimes)).min(1).optional(),
   maxSeverity: z.enum(SEVERITY_VALUES).optional(),
   requireSensitive: z.boolean().optional(),
   allowSilentCritical: z.boolean().optional(),
@@ -109,6 +108,7 @@ const listenSchema = z.strictObject({
 
 const globalConfigSchema = z.strictObject({
   schemaVersion: z.literal(CURRENT_SCHEMA_VERSION),
+  attachments: attachmentConfigSchema.optional(),
   listen: listenSchema.optional(),
   retentionDays: z.number().int().min(1).max(365).optional(),
   conversation: z.strictObject({
@@ -144,6 +144,7 @@ export interface ListenConfig {
 
 export interface NotifyConfig {
   readonly schemaVersion: typeof CURRENT_SCHEMA_VERSION;
+  readonly attachments?: z.output<typeof attachmentConfigSchema>;
   readonly listen: ListenConfig;
   readonly retentionDays?: number;
   readonly conversation?: z.output<typeof globalConfigSchema>["conversation"];
@@ -193,6 +194,7 @@ export class ConfigError extends Error {
 
 const SAFE_TOP_KEYS = new Set([
   "schemaVersion",
+  "attachments",
   "listen",
   "retentionDays",
   "conversation",
@@ -213,6 +215,11 @@ const SAFE_NESTED_KEYS = new Set([
   "allowedSources",
   "allowAttachments",
   "allowedAttachmentTypes",
+  "allowedCategories",
+  "allowedAttachmentCategories",
+  "image",
+  "pdf",
+  "text",
   "maxSeverity",
   "requireSensitive",
   "allowSilentCritical",
@@ -483,6 +490,11 @@ export function parseNotifyConfig(
       }
     }
 
+    if (resolveAttachmentSubtypes(policy, parsedGlobal.data.attachments?.allowedCategories) === undefined) {
+      const field = policy?.allowedAttachmentCategories ? "allowedAttachmentCategories"
+        : policy?.allowedAttachmentTypes ? "allowedAttachmentTypes" : "allowAttachments";
+      issues.push({ code: "CONFIG_INVALID_POLICY", path: `${callerPath}.policy.${field}` });
+    }
     if (policy?.allowedAttachmentTypes) {
       if (policy.allowAttachments === false) {
         issues.push({ code: "CONFIG_INVALID_POLICY", path: `${callerPath}.policy.allowedAttachmentTypes` });
@@ -661,6 +673,7 @@ export function parseNotifyConfig(
   return {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     listen,
+    ...(parsedGlobal.data.attachments ? { attachments: parsedGlobal.data.attachments } : {}),
     ...(parsedGlobal.data.retentionDays !== undefined ? { retentionDays: parsedGlobal.data.retentionDays } : {}),
     ...(parsedGlobal.data.conversation ? { conversation: parsedGlobal.data.conversation } : {}),
     ...(parsedGlobal.data.conversationOverrides ? { conversationOverrides: parsedGlobal.data.conversationOverrides } : {}),

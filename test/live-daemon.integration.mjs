@@ -125,7 +125,9 @@ test("the isolated Paseo daemon serves attachments and restores delivery and Inb
     });
     assert.equal(report.status, 201);
     const reportId = report.body.id;
+    const logMessage = "Test log 测试";
     const quiet = await call("POST", path, {
+      attachments: [{ name: "fixture.log", mime: "text/plain", base64: Buffer.from(logMessage).toString("base64") }],
       ...sample, eventKey: randomUUID(), title: "Quiet update", severity: "info", silent: true,
     });
     assert.equal(quiet.status, 201);
@@ -151,6 +153,11 @@ test("the isolated Paseo daemon serves attachments and restores delivery and Inb
     assert.equal(batch.summary.unreadCount, 1);
     const read = await rpc("event.detail-v2", { eventId: silentId });
     assert.equal(read.event.unread, false);
+    assert.equal(read.event.attachments[0].mime, "text/plain");
+    const page = await rpc("event.text-page", { eventId: silentId, attachmentIndex: 0, page: 0 });
+    assert.equal(page.text, logMessage);
+    await assert.rejects(rpc("event.text-page", { eventId: reportId, attachmentIndex: 1, page: 0 }));
+    await assert.rejects(rpc("event.attachment-chunk", { eventId: silentId, attachmentIndex: 0, offset: 0 }));
     assert.equal(read.event.status, "accepted");
     const restored = await rpc("event.set-unread", {
       eventId: silentId, unread: true, expectedInboxVersion: read.event.inboxVersion,
@@ -237,6 +244,10 @@ test("the isolated Paseo daemon serves attachments and restores delivery and Inb
     assert.equal(stale.summary.unreadCount, 2);
     const quiet = await reconnected.invokePluginRpc("paseo-notify", "event.detail-v2", { eventId: silentId });
     assert.equal(quiet.event.unread, true);
+    const page = await reconnected.invokePluginRpc("paseo-notify", "event.text-page", {
+      eventId: silentId, attachmentIndex: 0, page: 0,
+    });
+    assert.equal(page.text, "Test log 测试");
     assert.equal(quiet.event.status, "accepted");
   } finally {
     await reconnected.close();

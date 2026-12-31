@@ -3,6 +3,7 @@ import { isAbsolute, join } from "node:path";
 import {
   attachmentChunkBytes,
   attachmentChunkRpc,
+  textPageRpc,
   eventDetailRpc,
   eventDetailV2Rpc,
   eventListRpc,
@@ -126,6 +127,12 @@ export default function contribute(server: PluginServerContext) {
     const result = (await started).attachment(eventId, attachmentIndex, offset, attachmentChunkBytes);
     if (!result) throw new Error("Attachment not found");
     return result;
+  });
+
+  server.handle(textPageRpc, async ({ eventId, attachmentIndex, page }) => {
+    const result = (await started).textPage(eventId, attachmentIndex, page);
+    if (!result) throw new Error("Text attachment not found");
+    return textPageRpc.output.parse(result);
   });
 
   server.handle(pdfInfoRpc, async ({ eventId, attachmentIndex }) => {

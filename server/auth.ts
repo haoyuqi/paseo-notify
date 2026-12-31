@@ -1,8 +1,8 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { resolveAttachmentSubtypes } from "./attachment-policy.ts";
+import type { AttachmentSubtype } from "../shared/attachments.ts";
 import {
-  ATTACHMENT_TYPE_VALUES,
   tokenPattern,
-  type AttachmentType,
   type CallerDefaults,
   type CallerPolicy,
   type NotifyConfig,
@@ -29,7 +29,8 @@ export interface ResolvedCallerConversationPolicy {
 export interface ResolvedCallerPolicy {
   readonly allowedSources: readonly string[];
   readonly allowAttachments: boolean;
-  readonly allowedAttachmentTypes: readonly AttachmentType[];
+  readonly allowedAttachmentSubtypes: readonly AttachmentSubtype[];
+  readonly legacyAttachmentNames: boolean;
   readonly maxSeverity: Severity;
   readonly requireSensitive: boolean;
   readonly allowSilentCritical: boolean;
@@ -73,17 +74,18 @@ export function hashToken(token: string): string {
   return `sha256:${createHash("sha256").update(token, "utf8").digest("hex")}`;
 }
 
-export function resolveCallerPolicy(callerId: string, policy?: CallerPolicy): ResolvedCallerPolicy {
+export function resolveCallerPolicy(
+  callerId: string,
+  policy?: CallerPolicy,
+  attachments?: NotifyConfig["attachments"],
+): ResolvedCallerPolicy {
   const conv = policy?.conversation;
-  const allowedAttachmentTypes: AttachmentType[] = policy?.allowedAttachmentTypes
-    ? [...policy.allowedAttachmentTypes]
-    : policy?.allowAttachments === true
-      ? [...ATTACHMENT_TYPE_VALUES]
-      : [];
+  const allowedAttachmentSubtypes = resolveAttachmentSubtypes(policy, attachments?.allowedCategories) ?? [];
   return {
     allowedSources: policy?.allowedSources ? [...policy.allowedSources] : [callerId],
-    allowAttachments: allowedAttachmentTypes.length > 0,
-    allowedAttachmentTypes,
+    allowAttachments: allowedAttachmentSubtypes.length > 0,
+    allowedAttachmentSubtypes,
+    legacyAttachmentNames: !policy?.allowedAttachmentCategories,
     maxSeverity: policy?.maxSeverity ?? "critical",
     requireSensitive: policy?.requireSensitive ?? false,
     allowSilentCritical: policy?.allowSilentCritical ?? false,
@@ -118,7 +120,7 @@ export function createAuthenticator(config: NotifyConfig): Authenticator {
 
   for (const [callerId, caller] of Object.entries(config.callers)) {
     const enabled = caller.enabled !== false;
-    const policy = resolveCallerPolicy(callerId, caller.policy);
+    const policy = resolveCallerPolicy(callerId, caller.policy, config.attachments);
     const mapping = caller.compiledMapping;
     const maxBodyBytes = mapping
       ? MAPPING_MAX_BODY_BYTES

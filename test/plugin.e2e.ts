@@ -803,6 +803,7 @@ test("enforces allowedAttachmentTypes per caller, blocks malicious PDF attacks b
 
   // Raw PDF bytes cannot be downloaded via attachment-chunk.
   assert.equal(runtime.attachment(eventId, 0, 0, 1024), undefined);
+  assert.equal(runtime.textPage(eventId, 0, 0), undefined);
 
   const info = await runtime.pdfInfo(eventId, 0);
   assert.ok(info);
@@ -887,4 +888,47 @@ test("runtime handles missing and truncated attachment files without leaking loc
   assert.equal(activeRuntime.attachment(eventId, 0, 0, 1024), undefined);
   assert.equal(await activeRuntime.pdfInfo(eventId, 1), undefined);
   assert.equal(await activeRuntime.pdfPage(eventId, 1, 0, 640), undefined);
+});
+
+test("text grants separate LOG from TXT, reject damaged batches before storage and page only text", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "notify-text-e2e-"));
+  const config = parseNotifyConfig(
+    { schemaVersion: 2, attachments: { allowedCategories: { text: ["log", "json", "txt"] } } },
+    { example: {
+      schemaVersion: 2,
+      keys: [{ id: "ex0001", tokenHash: hashToken(ownerToken) }],
+      policy: { allowedAttachmentCategories: { text: ["log", "json"] } },
+    } },
+  );
+  const runtime = await startRuntime(directory, config, {
+    async send() { return { status: "sent", notificationId: "ok" }; },
+  }, { portOverride: 0 });
+  t.after(async () => {
+    await runtime.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  async function submit(...attachments: { name: string; mime: string; base64: string }[]) {
+    const { host, port } = runtime.address!;
+    const response = await fetch(`http://${host}:${port}/v1/notifications`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${ownerToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ title: "Test", body: "Synthetic", silent: true, attachments }),
+    });
+    return { ...await response.json() as { code?: string; id: string }, status: response.status };
+  }
+  const text = "a".repeat(8191) + "😀测试";
+  const log = { name: "test.log", mime: "text/plain", base64: Buffer.from(text).toString("base64") };
+  const json = { name: "test.json", mime: "application/json", base64: Buffer.from("{}").toString("base64") };
+  assert.equal((await submit({ ...log, name: "test.txt" })).code, "forbidden_attachment");
+  assert.equal((await submit({ ...json, name: "test.log" })).status, 403);
+  assert.equal((await submit(log, { ...json, base64: log.base64 })).code, "invalid_attachment");
+  assert.equal((await submit({ ...log, base64: Buffer.of(0xff).toString("base64") })).status, 400);
+  assert.deepEqual(await readdir(join(directory, "attachments")), []);
+  const accepted = await submit(log, json);
+  assert.equal(accepted.status, 201);
+  assert.equal(runtime.attachment(accepted.id, 0, 0, 4), undefined);
+  assert.equal(runtime.textPage(accepted.id, 0, 0)!.text + runtime.textPage(accepted.id, 0, 1)!.text, text);
+  assert.equal(runtime.textPage(accepted.id, 0, 2), undefined);
+  assert.equal(runtime.textPage(accepted.id, 1, 0)?.text, "{}");
 });

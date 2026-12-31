@@ -1,4 +1,5 @@
 import { loadNotificationDetail } from "./detail-retry";
+import { TextAttachmentPreview } from "./text-preview-card";
 import { PdfAttachmentPreview } from "./pdf-preview-card";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useHosts, useRpc, useTranslation } from "@getpaseo/plugin/client";
@@ -609,7 +610,7 @@ export function EventDetailView({
                 colors={theme.colors}
                 compact={layout.compact}
               />
-            ) : (
+            ) : attachment.mime === "image/png" || attachment.mime === "image/jpeg" ? (
               <ImageAttachmentPreview
                 key={`${visibleDetail.id}-${attachment.name}-${index}`}
                 eventId={visibleDetail.id}
@@ -617,6 +618,15 @@ export function EventDetailView({
                 attachment={attachment}
                 index={index}
                 requestChunk={requestChunk}
+              />
+            ) : (
+              <TextAttachmentPreview
+                key={JSON.stringify([visibleDetail.id, index, attachment.name])}
+                eventId={visibleDetail.id}
+                attachmentIndex={index}
+                name={attachment.name}
+                size={attachment.size}
+                colors={theme.colors}
               />
             )
           ))}

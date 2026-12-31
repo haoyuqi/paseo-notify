@@ -1,3 +1,4 @@
+import { attachmentFormat } from "../shared/attachments.ts";
 import { resolveCallerPolicy, type AuthenticatedCaller, type ResolvedCallerPolicy } from "./auth.ts";
 import { SEVERITY_RANK, type NotifyConfig, type Severity } from "./config.ts";
 import {
@@ -29,13 +30,12 @@ function isSeverity(value: string): value is Severity {
 
 function areAttachmentsAllowed(
   policy: ResolvedCallerPolicy,
-  attachments: readonly { readonly mime: string }[],
+  attachments: readonly { readonly mime: string; readonly name: string }[],
 ): boolean {
-  if (attachments.length === 0) return true;
-  if (!policy.allowAttachments || policy.allowedAttachmentTypes.length === 0) return false;
-  return attachments.every((attachment) =>
-    (policy.allowedAttachmentTypes as readonly string[]).includes(attachment.mime),
-  );
+  return attachments.every((attachment) => {
+    const format = attachmentFormat(attachment, policy.legacyAttachmentNames);
+    return format !== undefined && policy.allowedAttachmentSubtypes.includes(format.subtype);
+  });
 }
 
 /** Stage 1: caller capability checks that do not require resolving conversation targets or disk I/O. */
@@ -207,7 +207,7 @@ export function authorizeConversationStart(
     if (currentPrompt !== event.conversationPrompt) return undefined;
   }
 
-  const policy = resolveCallerPolicy(event.ownerId, caller.policy);
+  const policy = resolveCallerPolicy(event.ownerId, caller.policy, config.attachments);
   if (!authorizeResolvedConversationTarget(config, policy, snapshot).ok) return undefined;
   const target = verifyConversationSnapshot(config, snapshot);
   if (target && includeAttachments && !areAttachmentsAllowed(policy, event.attachments)) {

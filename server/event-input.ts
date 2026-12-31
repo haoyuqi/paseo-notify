@@ -1,3 +1,4 @@
+import { attachmentMimes } from "../shared/attachments.ts";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
@@ -11,7 +12,7 @@ import {
 import type { MappedWireEvent } from "./event-mapper.ts";
 
 export const maxAttachmentBytes = 4 * 1024 * 1024;
-export const ATTACHMENT_MIME_VALUES = ["image/png", "image/jpeg", "application/pdf"] as const;
+export const ATTACHMENT_MIME_VALUES = attachmentMimes;
 export type AttachmentMime = (typeof ATTACHMENT_MIME_VALUES)[number];
 
 const eventKeyString = z.string().trim().min(1).max(128).regex(/^[^\u0000-\u001f\u007f]+$/u);
@@ -153,7 +154,7 @@ export function applyCallerDefaults(
   return { ok: true, candidate, explicitEventKey };
 }
 
-const magic = {
+const magic: Partial<Record<AttachmentMime, Buffer>> = {
   "image/png": Buffer.from("89504e470d0a1a0a", "hex"),
   "image/jpeg": Buffer.from("ffd8ff", "hex"),
   "application/pdf": Buffer.from("%PDF-"),
@@ -168,7 +169,7 @@ export function decodeAttachment(attachment: EventInput["attachments"][number]):
   }
   const content = Buffer.from(encoded, "base64");
   const prefix = magic[attachment.mime];
-  if (content.length === 0 || content.length > maxAttachmentBytes || !content.subarray(0, prefix.length).equals(prefix)) {
+  if (content.length === 0 || content.length > maxAttachmentBytes || (prefix && !content.subarray(0, prefix.length).equals(prefix))) {
     return undefined;
   }
   return content;
