@@ -33,10 +33,47 @@
 
 ## 附件与 PDF 预览
 
-默认情况下，所有调用方均不允许上传附件。如需让指定调用方附带 PNG、JPEG 或 PDF 文件（每条通知最多 2 个，单个 ≤ 4 MiB）：
+默认禁止附件。标准调用方每条通知最多提交两个附件，单个解码后最多 4 MiB。按需将下列配置合并到全局 `config.json`。
 
-1. 在 `$PASEO_HOME/paseo-notify/callers/<callerId>.json` 中配置 `policy.allowedAttachmentTypes`，仅列出该调用方实际需要的 MIME 类型（例如仅巡检报告可设为 `["application/pdf"]`）。
-2. 执行 `paseo plugin reload paseo-notify` 重载插件。
+```json
+{
+  "attachments": {
+    "allowedCategories": {
+      "image": ["png", "jpeg"],
+      "pdf": ["pdf"],
+      "text": ["txt", "log", "json", "csv", "tsv", "markdown"]
+    }
+  }
+}
+```
+
+在调用方文件的 `policy` 中添加授权。此例继承全部已启用的图片格式，仅允许 LOG 和 JSON 文本，不允许 PDF。
+
+```json
+{
+  "policy": {
+    "allowedAttachmentCategories": { "image": true, "text": ["log", "json"] }
+  }
+}
+```
+
+执行 `paseo plugin reload paseo-notify` 重载插件。新版授权要求最后一个扩展名（不区分大小写）与 MIME 匹配同一获准子类型。未知或重复子类型、空数组、同一调用方混用新旧字段、授权超出全局范围均会导致配置加载失败。
+
+**升级**沿用配置版本 2，不改写现有文件。未设置全局分类时，旧调用方保留原有 PNG、JPEG、PDF 权限及文件名规则。启用全局限制后旧调用方也受约束，请覆盖现有授权范围或先收窄旧授权。不同调用方可分步切换，历史附件无需重新上传。
+
+| 大类 | 子类型 | 扩展名 | MIME |
+| --- | --- | --- | --- |
+| image | png | .png | `image/png` |
+| image | jpeg | .jpg, .jpeg, .jpe, .jfif | `image/jpeg` |
+| pdf | pdf | .pdf | `application/pdf` |
+| text | txt | .txt | `text/plain` |
+| text | log | .log | `text/plain` |
+| text | json | .json | `application/json` |
+| text | csv | .csv | `text/csv` |
+| text | tsv | .tsv | `text/tab-separated-values` |
+| text | markdown | .md, .markdown | `text/markdown` |
+
+文本按需分页预览，支持选取复制。Markdown 和 HTML 均按纯文本展示。TXT、LOG 与 Markdown 没有可靠的内容签名，不能依靠这些标签隔离敏感内容。向 Agent 分享文件路径仍需单独确认。
 
 ### 预览与隐私边界
 
@@ -102,6 +139,7 @@ $PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
 | --- | --- | --- | --- |
 | `schemaVersion` | `2` | 是 | 必须为整数 `2`。拒绝 `schemaVersion: 1`、`socketPath` 与内联 `callers`。 |
 | `listen` | `object` | 否 | `{ host?, port? }`，默认 `{ "host": "127.0.0.1", "port": 6766 }`。`port` 为 `1`–`65535`；`host` 必须为私网 IPv4（`127.0.0.0/8`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`100.64.0.0/10`）或私网 IPv6（`::1`、`fc00::/7`）字面量，禁止 `0.0.0.0`、`::`、主机名、链路本地、组播、IPv4 映射 IPv6、zone ID 与公网 IP。 |
+| `attachments.allowedCategories` | `object` | 否 | 按大类启用子类型。缺省时仅旧授权生效。 |
 | `retentionDays` | `number` | 否 | 整数 `1`–`365`（默认 `30`）。在启动和每小时扫描时按 `acceptedAt` 清理过期已接受事件、按 `openedAt` 清理无 `acceptedAt` 的已打开一次性事件，并清理孤立附件。带显式 `eventKey` 的 `failed` 记录保留以供幂等重试；省略 `eventKey` 的一次性事件在明确限流拒绝时立即删除，传输异常（结果未知）的记录按 5 分钟年龄阈值保留并在启动/每小时扫描时清理（跳过正在投递的事件），省略 `eventKey` 重新提交可能产生重复通知。 |
 | `conversation` | `object` | 否 | `clickBehavior: "conversation"` 的默认 Agent 目标：`{ cwd, provider, modeId?, thinkingOptionId? }`。 |
 | `conversationOverrides` | `object` | 否 | 可选覆盖白名单：`projects`（别名 → 绝对目录）与 `models`（`<provider>/<model>` → `{ modeIds?, thinkingOptionIds? }`）。 |
@@ -118,8 +156,9 @@ $PASEO_HOME/paseo-notify/        # 权限 0700，仅 daemon 用户可访问
 | `enabled` | `boolean` | `true` | 为 `false` 时拒绝认证请求，并禁止为该调用方的历史事件首次创建 Agent（已有会话仍可复用）。 |
 | `keys` | `KeyConfig[]` | *（必填）* | `0`–`5` 个密钥，用于无停机轮换：`{ id, tokenHash, legacy?, expiresAt?, revokedAt? }`。`id`（`^[A-Za-z0-9_-]{4,32}$`）与 `tokenHash`（`^sha256:[0-9a-f]{64}$`）在所有调用方文件中必须全局唯一。 |
 | `policy.allowedSources` | `string[]` | `[callerId]` | 非空、去重的允许 `source` 列表。未配置 `mapping.source` 时，必须包含 `defaults.source ?? callerId`。 |
-| `policy.allowAttachments` | `boolean` | `false` | 兼容简写：未配置 `allowedAttachmentTypes` 且设为 `true` 时，允许全部受支持的附件 MIME 类型（`image/png`、`image/jpeg`、`application/pdf`）。配置 `allowedAttachmentTypes` 后，不可将 `allowAttachments` 设为 `false`。 |
-| `policy.allowedAttachmentTypes` | `string[]` | *（无）* | 非空、去重的允许附件 MIME 类型白名单（`"image/png"`、`"image/jpeg"`、`"application/pdf"`）。若同时省略 `allowedAttachmentTypes` 与 `allowAttachments`，则禁止上传任何附件（返回 `403 forbidden_attachment`）；若仅配置 `["application/pdf"]`，则仅允许上传 PDF 并自动启用 12 MiB 附件请求体上限。 |
+| `policy.allowedAttachmentCategories` | `object` | 无 | 各大类填 `true` 继承全局选择，或填非空子类型数组。省略的大类禁止上传。 |
+| `policy.allowAttachments` | `boolean` | `false` | 兼容简写：未配置 `allowedAttachmentTypes` 且设为 `true` 时，仅允许最初的三种 MIME 类型（`image/png`、`image/jpeg`、`application/pdf`）。配置 `allowedAttachmentTypes` 后，不可将 `allowAttachments` 设为 `false`。 |
+| `policy.allowedAttachmentTypes` | `string[]` | *（无）* | 非空、去重的允许附件 MIME 类型白名单（`"image/png"`、`"image/jpeg"`、`"application/pdf"`）。若未配置任何附件授权，则禁止上传任何附件（返回 `403 forbidden_attachment`）；若仅配置 `["application/pdf"]`，则仅允许上传 PDF 并自动启用 12 MiB 附件请求体上限。 |
 | `policy.maxSeverity` | `string` | `"critical"` | 允许的最高严重级别（`info < warning < error < critical`）。 |
 | `policy.allowSilentCritical` | `boolean` | `false` | 允许静默投递 `critical` 通知，否则返回 403。 |
 | `policy.requireSensitive` | `boolean` | `false` | 强制所有上报与失败重试升级为 `sensitive: true`。建议第三方 Webhook 均设为 `true`。 |
@@ -194,7 +233,7 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 | `clickBehavior` | `string` | 否 | `details` 或 `conversation`，默认 `defaults.clickBehavior ?? "details"`。 |
 | `prompt` | `string` | 否 | 仅限会话，去除首尾空白后 1–4096 个 UTF-16 码元。完全替换 `defaults.prompt`，未开启 `allowPrompt` 返回 403。 |
 | `conversation` | `object` | 否 | 仅当生效 `clickBehavior` 为 `conversation` 时可用。可选键：`project`、`provider`、`modeId`、`thinkingOptionId`（与 `defaults.conversation` 合并；切换 `provider` 时丢弃默认 provider 的 `modeId`/`thinkingOptionId`）。 |
-| `attachments` | `array` | 否 | 需 `policy.allowedAttachmentTypes` 包含对应 MIME 类型（或兼容配置 `policy.allowAttachments: true`），最多 2 个 `{ name, mime, base64 }`（`name` 为 1–128 字符，不能含 `/`、`\` 或控制字符；`mime` 支持 PNG/JPEG/PDF，解码后 ≤ 4 MiB）。 |
+| `attachments` | `array` | 否 | 最多两个获准的 `{ name, mime, base64 }`，名称长 1–128 个字符，不能含正反斜杠或控制字符。格式见上表。 |
 
 #### 响应（`201 Created`）
 
@@ -210,7 +249,7 @@ printf 'sha256:%s\n' "$(printf '%s' "$TOKEN" | sha256sum | awk '{print $1}')"
 
 ### 附件编码
 
-配置了 `policy.allowedAttachmentTypes`（或兼容配置 `policy.allowAttachments: true`）的标准调用方可在 `attachments` 中附带最多 2 个策略允许类型的文件，单个解码后 ≤ 4 MiB，须使用严格标准 Base64（`[A-Za-z0-9+/]+={0,2}`，不含空白或换行）且文件魔数与 `image/png`、`image/jpeg` 或 `application/pdf` 一致。PDF 附件在落盘前还会执行安全预检，自动拒绝损坏、加密、超过 200 页、超大页面尺寸、Flate 解压炸弹以及包含高危脚本/动作/内嵌对象的 PDF（`/JavaScript`、`/JS`、`/OpenAction`、`/AA`、`/Launch`、`/GoToE`、`/GoToR`、`/RichMedia`、`/Movie`、`/Sound`、`/Rendition`、`/EmbeddedFile`、`/EmbeddedFiles`、`/SubmitForm`、`/ImportData`、`/ResetForm`、`/XFA`），均返回 `400 invalid_attachment`。
+使用严格标准 Base64，不含空白或换行。文本必须是非空 UTF-8，禁止除制表符、回车和换行以外的控制字符。JSON 按严格模式解析，拒绝重复键、`__proto__` 和超过 32 层的嵌套。CSV/TSV 要求列数一致，支持双引号转义，最多 100,000 条记录、1,024 列，每个字段最多 65,536 个 UTF-16 代码单元（含引号）。图片和 PDF 校验魔数和实际内容。PDF 附件在落盘前还会执行安全预检，自动拒绝损坏、加密、超过 200 页、超大页面尺寸、Flate 解压炸弹以及包含高危脚本/动作/内嵌对象的 PDF（`/JavaScript`、`/JS`、`/OpenAction`、`/AA`、`/Launch`、`/GoToE`、`/GoToR`、`/RichMedia`、`/Movie`、`/Sound`、`/Rendition`、`/EmbeddedFile`、`/EmbeddedFiles`、`/SubmitForm`、`/ImportData`、`/ResetForm`、`/XFA`），均返回 `400 invalid_attachment`。
 
 ```bash
 B64="$(base64 -w 0 report.png)" # macOS：base64 -i report.png | tr -d '\n'
@@ -237,7 +276,7 @@ B64="$(base64 -w 0 report.png)" # macOS：base64 -i report.png | tr -d '\n'
 | `400` | `invalid_notification` | 标准事件校验失败（JSON 语法错误、重复键或非法查询参数时省略 `code`）。 |
 | `400` | `invalid_mapping_input` | 第三方 Webhook 载荷无法满足调用方 `mapping` 规则。 |
 | `400` | `invalid_conversation_options` | 未授权的全局会话选项、目录不存在，或在 `details` 模式下传入 `conversation` 或 `prompt`。 |
-| `400` | `invalid_attachment` | 不支持的 MIME 类型、解码后超过 4 MiB、文件魔数不匹配，或图片、PDF 内容校验失败。 |
+| `400` | `invalid_attachment` | 不支持的 MIME 类型、解码后超过 4 MiB、文件魔数不匹配，或图片、文本、PDF 内容校验失败。 |
 | `401` | *（省略）* | 凭据缺失、重复、无效、过期、已吊销或调用方已禁用（含 `WWW-Authenticate: Bearer`）。 |
 | `403` | `forbidden_source` / `forbidden_severity` / `forbidden_silent_critical` / `forbidden_attachment` / `forbidden_conversation` | 已认证调用方超出其 `policy` 权限。 |
 | `404` | *（省略）* | 未知路由或通知 ID 不存在/不属于当前调用方。 |

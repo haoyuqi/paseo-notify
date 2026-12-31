@@ -33,10 +33,47 @@ Titles stay as written. Inbox previews and push summaries for non-sensitive noti
 
 ## Attachments & PDF Previews
 
-Attachments are disabled for every caller by default. To let a caller attach PNG, JPEG, or PDF files (up to 2 files per notification, 4 MiB max each):
+Attachments are off by default. Standard callers can submit up to two files per notification, each up to 4 MiB decoded. Merge this example into the global `config.json` to enable formats.
 
-1. Configure `policy.allowedAttachmentTypes` in `$PASEO_HOME/paseo-notify/callers/<callerId>.json` with only the MIME types that caller needs (for example, `["application/pdf"]` for report jobs).
-2. Reload the plugin (`paseo plugin reload paseo-notify`).
+```json
+{
+  "attachments": {
+    "allowedCategories": {
+      "image": ["png", "jpeg"],
+      "pdf": ["pdf"],
+      "text": ["txt", "log", "json", "csv", "tsv", "markdown"]
+    }
+  }
+}
+```
+
+Add grants under the caller’s `policy`. This example inherits all enabled images, permits only LOG and JSON text, and excludes PDFs.
+
+```json
+{
+  "policy": {
+    "allowedAttachmentCategories": { "image": true, "text": ["log", "json"] }
+  }
+}
+```
+
+Reload with `paseo plugin reload paseo-notify`. With category grants, the final extension (case-insensitive) and MIME must match the same enabled subtype. Unknown or duplicate subtypes, empty lists, mixed old and new fields on one caller, and grants outside the global selection fail config loading.
+
+**Upgrading** keeps schema version 2. Existing files are read without rewriting. When global categories are absent, legacy callers keep their exact PNG/JPEG/PDF permissions and existing filename rules. Once configured, global limits also apply to legacy callers. Include all existing grants or narrow those callers first. Old and new callers may coexist. Existing files need no re-upload.
+
+| Category | Subtype | Extensions | MIME |
+| --- | --- | --- | --- |
+| image | png | .png | `image/png` |
+| image | jpeg | .jpg, .jpeg, .jpe, .jfif | `image/jpeg` |
+| pdf | pdf | .pdf | `application/pdf` |
+| text | txt | .txt | `text/plain` |
+| text | log | .log | `text/plain` |
+| text | json | .json | `application/json` |
+| text | csv | .csv | `text/csv` |
+| text | tsv | .tsv | `text/tab-separated-values` |
+| text | markdown | .md, .markdown | `text/markdown` |
+
+Text opens on demand in selectable plain-text pages. Markdown and HTML are never executed or rendered as markup. TXT, LOG and Markdown have no reliable content signature. Their labels cannot isolate sensitive content. Sharing paths with an Agent still requires separate confirmation.
 
 ### Behavior & Privacy Guarantees
 
@@ -102,6 +139,7 @@ $PASEO_HOME/paseo-notify/        # mode 0700, daemon user only
 | --- | --- | --- | --- |
 | `schemaVersion` | `2` | Yes | Required integer `2`. Rejects `schemaVersion: 1`, `socketPath`, and inline `callers`. |
 | `listen` | `object` | No | `{ host?, port? }`. Defaults to `{ "host": "127.0.0.1", "port": 6766 }`. `port`: integer `1`–`65535`. `host` must be a private IPv4 (`127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`) or private IPv6 (`::1`, `fc00::/7`) literal. Wildcards (`0.0.0.0`, `::`), hostnames, link-local, multicast, IPv4-mapped IPv6, zone IDs, and public IPs are rejected. |
+| `attachments.allowedCategories` | `object` | No | Lists enabled subtypes per category. Only legacy grants work when absent. |
 | `retentionDays` | `number` | No | Integer `1`–`365` (default: `30`). Daemon-accepted events older than this window (by `acceptedAt`), opened one-shot events without `acceptedAt` older than this window (by `openedAt`), and unreferenced attachments are purged on startup and hourly. Explicit-key `failed` records are kept for idempotent replay; one-shot (`eventKey` omitted) records that are definitively rate-limited are removed immediately, while unknown-outcome transport failures are retained with a 5-minute age threshold (swept on startup and hourly, excluding in-flight deliveries) and resubmitting without an `eventKey` may create a duplicate notification. |
 | `conversation` | `object` | No | Default Agent target when `clickBehavior` is `"conversation"`: `{ cwd, provider, modeId?, thinkingOptionId? }`. |
 | `conversationOverrides` | `object` | No | Optional allowlist for per-notification `conversation` overrides: `projects` (alias → absolute directory) and `models` (`<provider>/<model>` → `{ modeIds?, thinkingOptionIds? }`). |
@@ -118,8 +156,9 @@ The filename stem `<callerId>` (lowercase `.json` required; matches `^[a-zA-Z0-9
 | `enabled` | `boolean` | `true` | When `false`, rejects all auth requests and blocks first-time Agent creation for this caller's events (existing conversations remain reusable). |
 | `keys` | `KeyConfig[]` | *(required)* | `0`–`5` keys for zero-downtime rotation: `{ id, tokenHash, legacy?, expiresAt?, revokedAt? }`. `id` (`^[A-Za-z0-9_-]{4,32}$`) and `tokenHash` (`^sha256:[0-9a-f]{64}$`) must be globally unique across all caller files. |
 | `policy.allowedSources` | `string[]` | `[callerId]` | Non-empty deduplicated list of permitted `source` values. When `mapping.source` is unset, `allowedSources` must include `defaults.source ?? callerId`. |
-| `policy.allowAttachments` | `boolean` | `false` | Legacy shorthand: when `true` without `allowedAttachmentTypes`, allows all supported attachment MIME types (`image/png`, `image/jpeg`, `application/pdf`). Cannot be `false` when `allowedAttachmentTypes` is set. |
-| `policy.allowedAttachmentTypes` | `string[]` | *(none)* | Non-empty deduplicated list of allowed attachment MIME types (`"image/png"`, `"image/jpeg"`, `"application/pdf"`). When both `allowedAttachmentTypes` and `allowAttachments` are omitted, all attachments are rejected with `403 forbidden_attachment`. When set (e.g. `["application/pdf"]`), only listed types are permitted and the caller automatically receives the 12 MiB attachment body limit. |
+| `policy.allowedAttachmentCategories` | `object` | None | For each category, use `true` to inherit the global selection or a nonempty subset. Omitted categories are denied. |
+| `policy.allowAttachments` | `boolean` | `false` | Legacy shorthand: when `true` without `allowedAttachmentTypes`, allows only the original MIME types (`image/png`, `image/jpeg`, `application/pdf`). Cannot be `false` when `allowedAttachmentTypes` is set. |
+| `policy.allowedAttachmentTypes` | `string[]` | *(none)* | Non-empty deduplicated list of allowed attachment MIME types (`"image/png"`, `"image/jpeg"`, `"application/pdf"`). Without any attachment grant, all attachments are rejected with `403 forbidden_attachment`. When set (e.g. `["application/pdf"]`), only listed types are permitted and the caller automatically receives the 12 MiB attachment body limit. |
 | `policy.maxSeverity` | `string` | `"critical"` | Maximum allowed severity (`info < warning < error < critical`). |
 | `policy.allowSilentCritical` | `boolean` | `false` | Permit silent `critical` notifications. Otherwise these return 403. |
 | `policy.requireSensitive` | `boolean` | `false` | Forces `sensitive: true` on all submissions and failed-event retries (monotonic upgrade). Recommended `true` for third-party webhooks. |
@@ -170,7 +209,7 @@ All endpoints are served over HTTP/1.1 at `http://<listen.host>:<listen.port>` (
 - **Authentication**: single `Authorization: Bearer pn_<keyId>.<secret>` header (duplicate headers rejected). Migrated keys marked `legacy: true` accept the original Bearer token. Omit this flag on new keys.
 - **Exact routes**: `POST /v1/notifications` and `GET /v1/notifications/<uuid>`. Query strings, absolute-form URLs, `Expect: 100-continue` (`417`), trailers, conflicting `Content-Length`/`Transfer-Encoding`, and `GET` bodies are rejected.
 - **Content type for `POST`**: single `Content-Type: application/json` (optional `charset=utf-8`), at most one `Content-Encoding: identity` (`415`), and either `Content-Length` or `Transfer-Encoding: chunked` (otherwise `411`).
-- **Tiered body size limits**: **256 KiB** for standard callers without attachment permissions, **512 KiB** for mapping callers, **12 MiB** for standard callers with `allowedAttachmentTypes` or `allowAttachments: true`.
+- **Tiered body size limits**: **256 KiB** for standard callers without attachment permissions, **512 KiB** for mapping callers, **12 MiB** for standard callers with attachment grants.
 - **Ingress protection**: max 64 global / 16 per-IP TCP connections, 20 auth failures/min/IP (`429 ingress_rate_limited`), max 8 global / 2 per-caller concurrent body reads, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and `Connection: close` on early rejections.
 
 ### `POST /v1/notifications`
@@ -194,7 +233,7 @@ Unknown keys and duplicate JSON keys are rejected.
 | `clickBehavior` | `string` | No | `"details"` or `"conversation"`. Defaults to `defaults.clickBehavior ?? "details"`. |
 | `prompt` | `string` | No | Conversation only, 1–4,096 UTF-16 code units after trimming. Replaces `defaults.prompt` entirely. Returns 403 without `allowPrompt`. |
 | `conversation` | `object` | No | Only valid when effective `clickBehavior` is `"conversation"`. Optional keys: `project`, `provider`, `modeId`, `thinkingOptionId` (merged with `defaults.conversation`; changing `provider` drops default provider's `modeId`/`thinkingOptionId`). |
-| `attachments` | `array` | No | Requires `policy.allowedAttachmentTypes` containing each attachment's MIME type (or legacy `policy.allowAttachments: true`). Max 2 objects: `{ name, mime, base64 }` (`name`: 1–128 chars without `/`, `\`, or control chars; `mime`: `image/png`, `image/jpeg`, `application/pdf`; ≤ 4 MiB decoded). |
+| `attachments` | `array` | No | Up to two authorized `{ name, mime, base64 }` entries. Names must be 1–128 characters without slashes, backslashes or control characters. See the format table above. |
 
 #### Response (`201 Created`)
 
@@ -210,7 +249,7 @@ Unknown keys and duplicate JSON keys are rejected.
 
 ### Attachments
 
-Standard callers with `policy.allowedAttachmentTypes` (or legacy `policy.allowAttachments: true`) may include up to 2 items in `attachments` whose `mime` is allowed by policy, each decoded to ≤ 4 MiB with strict standard Base64 (`[A-Za-z0-9+/]+={0,2}`, no whitespace or newlines) and matching magic bytes for `image/png`, `image/jpeg`, or `application/pdf`. PDF attachments are additionally verified before storage: corrupt, encrypted, > 200-page, oversized-MediaBox, decompression-bomb, and active/executable/embedded-feature PDFs (`/JavaScript`, `/JS`, `/OpenAction`, `/AA`, `/Launch`, `/GoToE`, `/GoToR`, `/RichMedia`, `/Movie`, `/Sound`, `/Rendition`, `/EmbeddedFile`, `/EmbeddedFiles`, `/SubmitForm`, `/ImportData`, `/ResetForm`, `/XFA`) are rejected with `400 invalid_attachment`.
+Use strict standard Base64 without whitespace. Text requires nonempty UTF-8 without controls except tabs, CR and LF. Strict JSON rejects duplicate keys, `__proto__` and nesting beyond 32 levels. CSV/TSV support doubled quotes, require consistent column counts and allow up to 100,000 records, 1,024 columns and 65,536 UTF-16 code units per field including quotes. Images and PDFs require matching signatures and content. PDF attachments are additionally verified before storage: corrupt, encrypted, > 200-page, oversized-MediaBox, decompression-bomb, and active/executable/embedded-feature PDFs (`/JavaScript`, `/JS`, `/OpenAction`, `/AA`, `/Launch`, `/GoToE`, `/GoToR`, `/RichMedia`, `/Movie`, `/Sound`, `/Rendition`, `/EmbeddedFile`, `/EmbeddedFiles`, `/SubmitForm`, `/ImportData`, `/ResetForm`, `/XFA`) are rejected with `400 invalid_attachment`.
 
 ```bash
 B64="$(base64 -w 0 report.png)" # On macOS: base64 -i report.png | tr -d '\n'
@@ -237,7 +276,7 @@ Look up a notification owned by the authenticated caller. Returns `200 OK` with 
 | `400` | `invalid_notification` | Canonical event validation failed (or malformed/duplicate JSON / query string, where `code` is omitted). |
 | `400` | `invalid_mapping_input` | Webhook payload could not satisfy the caller's `mapping` rules. |
 | `400` | `invalid_conversation_options` | Disallowed global option, nonexistent `cwd`, or `conversation` or `prompt` provided with `clickBehavior: "details"`. |
-| `400` | `invalid_attachment` | Unsupported MIME type, decoded size over 4 MiB, mismatched magic bytes, or failed image or PDF validation. |
+| `400` | `invalid_attachment` | Unsupported MIME type, decoded size over 4 MiB, mismatched magic bytes, or failed image, text or PDF validation. |
 | `401` | *(omitted)* | Missing, duplicate, invalid, expired, or revoked credential, or caller disabled (`WWW-Authenticate: Bearer`). |
 | `403` | `forbidden_source` / `forbidden_severity` / `forbidden_silent_critical` / `forbidden_attachment` / `forbidden_conversation` | Authenticated caller is not authorized by its `policy`. |
 | `404` | *(omitted)* | Unknown route or notification ID not found for this caller. |

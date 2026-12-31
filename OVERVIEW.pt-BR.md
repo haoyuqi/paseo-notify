@@ -2,7 +2,7 @@
 
 Receba falhas de backup, resultados de builds e relatórios por HTTP na rede privada. Envie JSON ou mapeie campos de webhooks por serviço.
 
-Pesquise títulos e mensagens, filtre por gravidade e visualize imagens e PDFs. Relatórios silenciosos chegam apenas à caixa de entrada. Alertas sensíveis ocultam título e mensagem no push, mas o título continua visível na lista.
+Pesquise títulos e mensagens, filtre por gravidade e visualize imagens, PDFs e arquivos de texto. Relatórios silenciosos chegam apenas à caixa de entrada. Alertas sensíveis ocultam título e mensagem no push, mas o título continua visível na lista.
 
 Para alertas compatíveis, confirme o envio do contexto ao provedor do modelo. Você pode incluir os caminhos dos anexos e continuar a conversa em outro dispositivo.
 

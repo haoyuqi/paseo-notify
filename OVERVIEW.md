@@ -2,7 +2,7 @@
 
 Send backup failures, build results and scheduled reports over private HTTP. Submit JSON directly or map webhook fields for each service.
 
-Search titles and messages, filter by severity and preview images and PDFs. Send routine reports silently to the Inbox. Sensitive pushes hide the title and message, but the Inbox list still shows the title.
+Search titles and messages, filter by severity and preview images, PDFs and text files. Send routine reports silently to the Inbox. Sensitive pushes hide the title and message, but the Inbox list still shows the title.
 
 For eligible alerts, confirm to share event context with the model provider. You can include attachment paths and resume the same conversation on another device.
 

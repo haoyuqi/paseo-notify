@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { attachmentFormat } from "../shared/attachments.ts";
+import { textPageBytes } from "../shared/rpc.ts";
+import { decodeTextPage, validateText } from "./text-attachment.ts";
 import { mkdirSync, openSync, closeSync, readFileSync, readSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { PluginNotifications } from "@getpaseo/plugin/server";
@@ -238,8 +241,14 @@ export async function startRuntime(
           for (const { file, bytes } of decoded) {
             if (!bytes) throw new HttpError(400, "Invalid attachment", "invalid_attachment");
             try {
-              if (file.mime !== "application/pdf") {
+              if (file.mime === "image/png" || file.mime === "image/jpeg") {
                 await imageValidator.validate(file.mime, bytes);
+                continue;
+              }
+              if (file.mime !== "application/pdf") {
+                const format = attachmentFormat(file);
+                if (format?.category !== "text") throw new Error("Invalid text attachment");
+                validateText(format.subtype, bytes);
                 continue;
               }
               const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -353,6 +362,24 @@ export async function startRuntime(
       console.warn("Paseo Notify retention sweep failed");
     }
   };
+
+  function readPreviewBytes(sha256: string, offset: number, length: number) {
+    const chunk = Buffer.allocUnsafe(length);
+    let fd: number;
+    try {
+      fd = openSync(join(attachmentDirectory, sha256), "r");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return undefined;
+      throw new Error("Attachment could not be read");
+    }
+    try {
+      const count = readSync(fd, chunk, 0, length, offset);
+      if (count === 0) return undefined;
+      return chunk.subarray(0, count);
+    } finally {
+      closeSync(fd);
+    }
+  }
 
   cleanExpired();
   const retentionTimer = setInterval(cleanExpired, 3_600_000);
@@ -483,24 +510,23 @@ export async function startRuntime(
     attachment(id: string, index: number, offset: number, maximum: number) {
       const file = store.getAttachmentsById(id)?.[index];
       // Raw PDF bytes stay on the daemon host; clients preview PDFs exclusively via rendered PNGs.
-      if (!file || file.mime === "application/pdf" || offset > file.size) return undefined;
+      if (!file || (file.mime !== "image/png" && file.mime !== "image/jpeg") || offset > file.size) return undefined;
       const length = Math.min(maximum, file.size - offset);
       if (length === 0) return { base64: "", done: true };
-      const chunk = Buffer.allocUnsafe(length);
-      let fd: number;
-      try {
-        fd = openSync(join(attachmentDirectory, file.sha256), "r");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return undefined;
-        throw new Error("Attachment could not be read");
-      }
-      try {
-        const count = readSync(fd, chunk, 0, length, offset);
-        if (count === 0) return undefined;
-        return { base64: chunk.subarray(0, count).toString("base64"), done: offset + count === file.size };
-      } finally {
-        closeSync(fd);
-      }
+      const bytes = readPreviewBytes(file.sha256, offset, length);
+      if (!bytes) return undefined;
+      return { base64: bytes.toString("base64"), done: offset + bytes.length === file.size };
+    },
+    textPage(id: string, index: number, page: number) {
+      const file = store.getAttachmentsById(id)?.[index];
+      const offset = page * textPageBytes;
+      if (!file || attachmentFormat(file)?.category !== "text" ||
+          !Number.isSafeInteger(page) || page < 0 || offset >= file.size) return undefined;
+      const preceding = Math.min(offset, 3);
+      const length = preceding + Math.min(file.size - offset, textPageBytes + 1);
+      const bytes = readPreviewBytes(file.sha256, offset - preceding, length);
+      if (bytes?.length !== length) return undefined;
+      return { text: decodeTextPage(bytes, preceding, textPageBytes) };
     },
     async pdfInfo(id: string, index: number) {
       const file = store.getAttachmentsById(id)?.[index];

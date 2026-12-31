@@ -1340,3 +1340,27 @@ test("inbox refreshes after initial fetch completes when a newer revision or epo
   assert.equal(epochCalls, 2);
   assert.match(JSON.stringify(epochTree.toJSON()), /Build finished/);
 });
+
+test("text previews open on demand and switch pages without interpreting markup", async (t) => {
+  handlers.set("event.detail-v2", async () => ({
+    ok: true,
+    event: {
+      ...event, body: "Synthetic", occurredAt: event.inboxAt, tags: [], status: "opened", unread: false,
+      attachments: [{ name: "test.md", mime: "text/markdown", size: 9000 }],
+    },
+  }));
+  const read = t.mock.fn(async (input: unknown) => ({
+    text: (input as { page: number }).page === 0 ? "**plain**" : "second",
+  }));
+  handlers.set("event.text-page", read);
+  const tree = await render(t, createElement(EventDetailScreen, screenProps({ platform: "ios" })));
+  const toggle = () => tree.root.findByProps({ testID: "text-toggle-0" }).props.onPress();
+  assert.equal(read.mock.callCount(), 0);
+  await act(async () => toggle());
+  assert.equal(tree.root.findByProps({ children: "**plain**" }).props.selectable, true);
+  await act(async () => tree.root.findByProps({ testID: "text-next-0" }).props.onPress());
+  assert.equal(tree.root.findByProps({ children: "second" }).props.selectable, true);
+  assert.equal(read.mock.callCount(), 2);
+  await act(async () => toggle());
+  assert.equal(tree.root.findAllByProps({ children: "second" }).length, 0);
+});

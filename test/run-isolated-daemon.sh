@@ -40,6 +40,7 @@ mkdirSync(directory, { recursive: true, mode: 0o700 });
 mkdirSync(callersDir, { recursive: true, mode: 0o700 });
 writeFileSync(join(directory, "config.json"), JSON.stringify({
   schemaVersion: 2,
+  attachments: { allowedCategories: { image: ["png", "jpeg"], pdf: ["pdf"], text: ["log"] } },
   conversation: { cwd: home, provider: "fixture/model" },
   listen: { host: "127.0.0.1", port },
 }), { mode: 0o600 });
@@ -47,7 +48,7 @@ writeFileSync(join(callersDir, "fixture.json"), JSON.stringify({
   schemaVersion: 2,
   keys: [{ id: "fix001", tokenHash }],
   policy: {
-    allowAttachments: true,
+    allowedAttachmentCategories: { image: true, pdf: true, text: true },
     conversation: { enabled: true },
   },
   defaults: {

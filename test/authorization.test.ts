@@ -123,7 +123,7 @@ test("default policy enforces least privilege: own source only, no attachments, 
 
 test("allowedAttachmentTypes restricts submissions to explicitly permitted MIME types", () => {
   const pdfOnly = makeCaller("backup-job", { allowedAttachmentTypes: ["application/pdf"] });
-  assert.deepEqual(pdfOnly.policy.allowedAttachmentTypes, ["application/pdf"]);
+  assert.deepEqual(pdfOnly.policy.allowedAttachmentSubtypes, ["pdf"]);
   assert.equal(pdfOnly.policy.allowAttachments, true);
 
   assert.deepEqual(
@@ -154,9 +154,9 @@ test("allowedAttachmentTypes restricts submissions to explicitly permitted MIME 
     { ok: false, code: "forbidden_attachment" },
   );
 
-  // Legacy shorthand allowAttachments: true permits all supported types
+  // Legacy shorthand allowAttachments: true permits only the original three types
   const legacyAll = makeCaller("backup-job", { allowAttachments: true });
-  assert.deepEqual(legacyAll.policy.allowedAttachmentTypes, ["image/png", "image/jpeg", "application/pdf"]);
+  assert.deepEqual(legacyAll.policy.allowedAttachmentSubtypes, ["png", "jpeg", "pdf"]);
   assert.deepEqual(
     authorizeBasicSubmission(baseConfig, legacyAll, makeEvent({
       attachments: [
@@ -285,6 +285,30 @@ test("authorizeConversationStart fails closed when snapshotted operator prompt i
     };
 
     assert.ok(authorizeConversationStart(configWithPrompt, stored));
+
+    // LOG and TXT share a MIME. Recheck the stored name, not just the incoming retry payload.
+    const withLog = {
+      ...stored,
+      attachments: [{ name: "example.log", mime: "text/plain", size: 3, sha256: "a".repeat(64) }],
+    };
+    for (const grant of ["log", "txt"] as const) {
+      const current = parseNotifyConfig({
+        schemaVersion: 2,
+        conversation: configWithPrompt.conversation,
+        attachments: { allowedCategories: { text: ["txt", "log"] } },
+      }, {
+        ops: {
+          schemaVersion: 2, keys: [], defaults: { prompt: "Check logs first." },
+          policy: { conversation: { enabled: true }, allowedAttachmentCategories: { text: [grant] } },
+        },
+      });
+      const caller = {
+        ...makeCaller("ops"),
+        policy: resolveCallerPolicy("ops", current.callers.ops.policy, current.attachments),
+      };
+      assert.equal(authorizeStoredEventForRetry(current, caller, { ...withLog, status: "failed" }).ok, grant === "log");
+      assert.equal(authorizeConversationStart(current, withLog, true) === "attachments_unavailable", grant === "txt");
+    }
     const failed = { ...stored, status: "failed" as const, acceptedAt: null, customPrompt: true };
     for (const allowPrompt of [false, true]) {
       const caller = makeCaller("ops", { conversation: { enabled: true, allowPrompt } });

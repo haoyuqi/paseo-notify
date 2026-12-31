@@ -29,7 +29,7 @@ Send alerts from scheduled jobs, backup scripts and internal webhooks to [Paseo]
 ## Features
 
 - **Connect existing services.** Send a title and body over private HTTP or map incoming webhook fields per caller. Reuse an `eventKey` for idempotent retries.
-- **Find the alert you need.** Filter by read status, source or severity, search titles and bodies, and preview Markdown, images and PDFs.
+- **Find the alert you need.** Filter by read status, source or severity, search titles and bodies, and preview images, PDFs and text files. [Attachment policies](docs/guide.md#attachments--pdf-previews) let you grant individual formats to each caller.
 - **Choose when to get interrupted.** Send routine reports silently to the Inbox. Sensitive alerts use generic push text and hide body previews in the list while keeping titles visible.
 - **Investigate across devices.** For eligible alerts, confirm before sharing event context with an Agent. Optionally share attachment paths and resume the same conversation on another device.
 

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { hashToken } from "../server/auth.ts";
+import { hashToken, resolveCallerPolicy } from "../server/auth.ts";
 import {
   ConfigError,
   hasUsableSubmissionCredentials,
@@ -359,5 +359,42 @@ test("rejects shared state directory and non-private config file modes", () => {
   } finally {
     chmodSync(directory, 0o700);
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("attachment categories constrain both migrated and new callers without editing read-only files", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "notify-categories-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  mkdirSync(join(directory, "callers"), { mode: 0o700 });
+  const global = { schemaVersion: 2, attachments: { allowedCategories: { image: ["png"], text: ["log", "json"] } } };
+  const legacy = { schemaVersion: 2, keys: [{ id: "keyA01", tokenHash: hashA }], policy: { allowedAttachmentTypes: ["image/png"] } };
+  const modern = {
+    schemaVersion: 2,
+    keys: [{ id: "keyB01", tokenHash: hashB }],
+    policy: { allowedAttachmentCategories: { image: true, text: ["log"] } },
+  };
+  const files = [["config.json", global], ["callers/a.json", legacy], ["callers/b.json", modern]] as const;
+  for (const [file, value] of files) writeFileSync(join(directory, file), JSON.stringify(value), { mode: 0o400 });
+  const config = loadConfig(directory);
+  for (const [file, value] of files) assert.ok(readFileSync(join(directory, file), "utf8") === JSON.stringify(value));
+  assert.deepEqual(resolveCallerPolicy("a", config.callers.a.policy, config.attachments).allowedAttachmentSubtypes, ["png"]);
+  assert.deepEqual(resolveCallerPolicy("b", config.callers.b.policy, config.attachments).allowedAttachmentSubtypes, ["png", "log"]);
+
+  for (const policy of [
+    { allowAttachments: true },
+    { allowedAttachmentTypes: ["application/pdf"] },
+    { allowedAttachmentCategories: { image: ["jpeg"] } },
+    { allowedAttachmentCategories: { pdf: true } },
+    { allowedAttachmentCategories: { text: ["png"] } },
+    { allowedAttachmentCategories: { text: ["log", "log"] } },
+    { allowedAttachmentCategories: { text: [] } },
+    { allowedAttachmentCategories: { image: true }, allowAttachments: false },
+    { allowedAttachmentCategories: { image: true }, allowedAttachmentTypes: ["image/png"] },
+  ]) {
+    expectConfigError(() => parseNotifyConfig(global, { a: { ...legacy, policy } }), "CONFIG_INVALID_POLICY");
+  }
+  expectConfigError(() => parseNotifyConfig({ schemaVersion: 2 }, { b: modern }), "CONFIG_INVALID_POLICY");
+  for (const image of [true, [], ["webp"], ["png", "png"], ["pdf"]]) {
+    assert.throws(() => parseNotifyConfig({ schemaVersion: 2, attachments: { allowedCategories: { image } } }, {}), ConfigError);
   }
 });

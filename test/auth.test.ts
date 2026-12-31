@@ -69,13 +69,13 @@ test("supports multi-key rotation and assigns tiered body limits per caller", ()
     assert.equal(first.caller.id, "backup-job");
     assert.equal(first.caller.keyId, "rot001");
     assert.equal(first.caller.maxBodyBytes, STANDARD_MAX_BODY_BYTES);
-    assert.deepEqual(first.caller.policy.allowedAttachmentTypes, []);
+    assert.deepEqual(first.caller.policy.allowedAttachmentSubtypes, []);
     assert.equal(second.caller.id, "backup-job");
     assert.equal(second.caller.keyId, "rot002");
     assert.equal(attach.caller.maxBodyBytes, ATTACHMENT_MAX_BODY_BYTES);
-    assert.deepEqual(attach.caller.policy.allowedAttachmentTypes, ["image/png", "image/jpeg", "application/pdf"]);
+    assert.deepEqual(attach.caller.policy.allowedAttachmentSubtypes, ["png", "jpeg", "pdf"]);
     assert.equal(pdfOnly.caller.maxBodyBytes, ATTACHMENT_MAX_BODY_BYTES);
-    assert.deepEqual(pdfOnly.caller.policy.allowedAttachmentTypes, ["application/pdf"]);
+    assert.deepEqual(pdfOnly.caller.policy.allowedAttachmentSubtypes, ["pdf"]);
     assert.equal(mapped.caller.maxBodyBytes, MAPPING_MAX_BODY_BYTES);
     assert.ok(mapped.caller.mapping);
   }

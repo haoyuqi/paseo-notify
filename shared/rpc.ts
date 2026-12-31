@@ -1,3 +1,4 @@
+import { attachmentMimes } from "./attachments.ts";
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
@@ -6,7 +7,7 @@ const severitySchema = z.enum(["info", "warning", "error", "critical"]);
 const clickBehaviorSchema = z.enum(["details", "conversation"]);
 const attachmentSchema = z.strictObject({
   name: z.string(),
-  mime: z.enum(["image/png", "image/jpeg", "application/pdf"]),
+  mime: z.enum(attachmentMimes),
   size: z.number().int().nonnegative(),
 });
 
@@ -239,6 +240,17 @@ export const attachmentChunkRpc = defineRpc({
 });
 
 export const attachmentChunkBytes = 48 * 1024;
+
+export const textPageBytes = 8192;
+export const textPageRpc = defineRpc({
+  name: "event.text-page",
+  input: z.strictObject({
+    eventId,
+    attachmentIndex: z.number().int().min(0).max(1),
+    page: z.number().int().nonnegative(),
+  }),
+  output: z.strictObject({ text: z.string().max(textPageBytes + 3) }),
+});
 
 export const MAX_PDF_PAGES = 200;
 export const MIN_PDF_RENDER_WIDTH = 160;
