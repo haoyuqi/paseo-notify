@@ -359,13 +359,12 @@ test("supports minimal standard JSON, third-party webhook mapping, and failed-ev
         schemaVersion: 2,
         keys: [{ id: "min001", tokenHash: hashToken(minimalToken) }],
         policy: { allowedSources: ["backup-script"], requireSensitive: true },
-        defaults: { source: "backup-script", severity: "warning", tags: ["prod", "nightly"] },
+        defaults: { source: "backup-script", severity: "warning" },
       },
       uptime: {
         schemaVersion: 2,
         keys: [{ id: "whk001", tokenHash: hashToken(webhookToken) }],
         policy: { requireSensitive: true },
-        defaults: { tags: ["monitoring"] },
         mapping: {
           title: { path: ["monitor.name", "msg"], truncate: true },
           body: { path: ["msg", "heartbeat.msg"], truncate: true },
@@ -374,7 +373,6 @@ test("supports minimal standard JSON, third-party webhook mapping, and failed-ev
             valueMap: { "0": "error", "1": "info" },
             default: "warning",
           },
-          tags: [{ path: "labels", format: "key-value", keys: ["env"] }],
         },
       },
     },
@@ -415,20 +413,18 @@ test("supports minimal standard JSON, third-party webhook mapping, and failed-ev
     }, { portOverride: 0, maxFailedEventsPerCaller: 1, maxFailedEventsGlobal: 5 });
 
     // Minimal standard JSON omits eventKey, source, severity
-    const minRes = await post(minimalToken, { title: "Backup done", body: "Completed in 12s", tags: ["db"] });
+    const minRes = await post(minimalToken, { title: "Backup done", body: "Completed in 12s" });
     assert.equal(minRes.status, 201);
     const minDetail = runtime.detail(String(minRes.body.id));
     assert.equal(minDetail?.source, "backup-script");
     assert.equal(minDetail?.severity, "warning");
     assert.equal(minDetail?.sensitive, true);
-    assert.deepEqual(minDetail?.tags, ["prod", "nightly", "db"]);
 
     // Third-party Uptime Kuma webhook mapping
     const hookRes = await post(webhookToken, {
       heartbeat: { status: 0, msg: "timeout" },
       monitor: { name: "API Gateway" },
       msg: "[API Gateway] [Down] timeout",
-      labels: { env: "prod", ignored: "secret" },
     });
     assert.equal(hookRes.status, 201);
     const hookDetail = runtime.detail(String(hookRes.body.id));
@@ -436,7 +432,6 @@ test("supports minimal standard JSON, third-party webhook mapping, and failed-ev
     assert.equal(hookDetail?.title, "API Gateway");
     assert.equal(hookDetail?.severity, "error");
     assert.equal(hookDetail?.sensitive, true);
-    assert.deepEqual(hookDetail?.tags, ["monitoring", "env=prod"]);
 
     // Invalid mapping payload returns 400 invalid_mapping_input
     const badHook = await post(webhookToken, { unrelated: true });

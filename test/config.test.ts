@@ -50,13 +50,13 @@ test("loads schemaVersion 2 global config and per-caller files, rejecting legacy
       JSON.stringify({
         schemaVersion: 2,
         keys: [{ id: "keyA01", tokenHash: hashA }],
-        defaults: { tags: ["prod"], severity: "warning" },
+        defaults: { severity: "warning" },
       }),
       { mode: 0o400 },
     );
     const loaded = loadConfig(directory);
     assert.equal(loaded.callers.fixture?.keys[0]?.tokenHash, hashA);
-    assert.deepEqual(loaded.callers.fixture?.defaults?.tags, ["prod"]);
+    assert.equal(loaded.callers.fixture?.defaults?.severity, "warning");
     assert.equal(hasUsableSubmissionCredentials(loaded), true);
 
     // Reject schemaVersion 1 and legacy inline callers / socketPath
@@ -169,7 +169,6 @@ test("validates conversation policy, defaults, and mapping cross-references at s
       defaults: {
         source: "backup-job",
         severity: "warning",
-        tags: ["prod"],
         clickBehavior: "conversation",
         conversation: { project: "backups", provider: "example/alt", modeId: "review" },
         prompt: "Check recent backup logs.",

@@ -24,7 +24,6 @@ test("compiles and executes Alertmanager, Grafana, Uptime Kuma, and Gatus mappin
       valueMap: { critical: "critical", warning: "warning", info: "info" },
       default: "warning",
     },
-    tags: [{ path: "commonLabels", format: "key-value", keys: ["job", "severity"] }],
   }));
 
   const amEvent = applyCallerMapping({
@@ -39,7 +38,6 @@ test("compiles and executes Alertmanager, Grafana, Uptime Kuma, and Gatus mappin
     title: "CPU high on api-1",
     body: "95% CPU for 5m",
     severity: "critical",
-    tags: ["job=api", "severity=critical"],
   });
 
   const uptimeKuma = compileCallerMapping(callerMappingSchema.parse({
@@ -199,22 +197,14 @@ test("truncates UTF-16 safely without splitting surrogate pairs and only when op
   assert.ok(edgeMapped.body.endsWith("…"));
 });
 
-test("mapping preserves explicit false, defaults unknown labels to sensitive and validates tag shapes", () => {
+test("mapping preserves explicit false and defaults unknown labels to sensitive", () => {
   const mapping = compileCallerMapping(callerMappingSchema.parse({
     title: { path: "title" },
     body: { path: "body" },
     sensitive: { path: ["visibility", "fallback"], valueMap: { public: false }, default: true },
-    tags: [{ path: "tags" }, { path: "meta", format: "key-value", keys: ["region", "count"] }],
   }));
   const input = { title: "Test", body: "Synthetic", fallback: "public" };
-  const mapped = applyCallerMapping({
-    ...input, visibility: null, tags: ["ops", "  "], meta: { region: null, count: 0, extra: "ignored" },
-  }, mapping);
+  const mapped = applyCallerMapping({ ...input, visibility: null }, mapping);
   assert.equal(mapped.sensitive, false);
-  assert.deepEqual(mapped.tags, ["ops", "count=0"]);
   assert.equal(applyCallerMapping({ ...input, visibility: "unknown" }, mapping).sensitive, true);
-  assert.deepEqual(applyCallerMapping({ ...input, tags: "ops" }, mapping).tags, ["ops"]);
-  for (const invalid of [{ tags: ["ok", 1] }, { tags: {} }, { meta: [] }]) {
-    assert.throws(() => applyCallerMapping({ ...input, ...invalid }, mapping), MappingExecutionError);
-  }
 });

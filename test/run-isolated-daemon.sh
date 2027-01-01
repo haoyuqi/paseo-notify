@@ -51,9 +51,6 @@ writeFileSync(join(callersDir, "fixture.json"), JSON.stringify({
     allowedAttachmentCategories: { image: true, pdf: true, text: true },
     conversation: { enabled: true },
   },
-  defaults: {
-    tags: ["ci"],
-  },
 }), { mode: 0o600 });
 NODE
 

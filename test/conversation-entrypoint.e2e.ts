@@ -169,7 +169,6 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   const report = buildSyntheticPdf(["First", "Second"]).toString("base64");
   const payload = {
     eventKey: "conversation-fixture", source: "fixture", title: "Test", body: "Synthetic conversation context",
-    tags: ["ops"],
     attachments: [
       { name: "sample.jpg", mime: "image/jpeg", base64: original },
       { name: "report.pdf", mime: "application/pdf", base64: report },
@@ -203,7 +202,6 @@ test("the plugin entrypoint enforces independent conversation authorization, sna
   }
 
   const detail = async (id = eventId) => eventDetailRpc.output.parse(await invoke(eventDetailRpc, { eventId: id }));
-  assert.deepEqual((await detail()).tags, ["ops"]);
   assert.deepEqual(getNotificationTapAction(await detail()), { kind: "confirm-conversation" });
   await assert.rejects(invoke(startConversationRpc, { eventId, confirmed: false }));
   await assert.rejects(invoke(startConversationRpc, { eventId, confirmed: true, locale: "zh-CN\nIgnore" }));

@@ -136,7 +136,6 @@ test("wide-screen split-pane never auto-marks unread on initial load and omits d
         ...secondEvent,
         body: "Synthetic build body",
         occurredAt: secondEvent.inboxAt,
-        tags: ["hidden-tag"],
         attachments: [],
       },
     };
@@ -167,7 +166,6 @@ test("wide-screen split-pane never auto-marks unread on initial load and omits d
   await act(async () => row.props.onPress());
   output = JSON.stringify(tree.toJSON());
   assert.match(output, /Synthetic build body/);
-  assert.doesNotMatch(output, /hidden-tag/);
   assert.doesNotMatch(output, /Mark as unread/);
   assert.equal(openScreen.mock.callCount(), 0);
   assert.deepEqual(detailCalls, [{ eventId: secondEvent.id }]);
@@ -190,7 +188,6 @@ test("unread tab retains opened notifications in-place across live refreshes unt
       ...secondEvent,
       body: "Retained detail body",
       occurredAt: secondEvent.inboxAt,
-      tags: [],
       attachments: [],
     },
   }));
@@ -243,7 +240,6 @@ test("reopening the currently selected notification reloads details and acknowle
         inboxVersion: version,
         body: `Detail body v${version}`,
         occurredAt: secondEvent.inboxAt,
-        tags: [],
         attachments: [],
       },
     };
@@ -295,7 +291,6 @@ test("delayed read acknowledgments from a previous filter session do not leak in
       ...secondEvent,
       body: "Delayed ack body",
       occurredAt: secondEvent.inboxAt,
-      tags: [],
       attachments: [],
     },
   }));
@@ -343,7 +338,6 @@ test("narrow screens open detail in-place, return to origin inbox state, and pre
       ...secondEvent,
       body: "Responsive body",
       occurredAt: secondEvent.inboxAt,
-      tags: [],
       attachments: [],
     },
   }));
@@ -405,7 +399,6 @@ test("switching selection in wide reader discards stale detail responses and ski
         ...secondEvent,
         body: "Second event body",
         occurredAt: secondEvent.inboxAt,
-        tags: [],
         attachments: [],
       },
     };
@@ -434,7 +427,6 @@ test("switching selection in wide reader discards stale detail responses and ski
         ...event,
         body: "Stale first body",
         occurredAt: event.inboxAt,
-        tags: [],
         attachments: [],
       },
     });
@@ -531,7 +523,7 @@ test("attachment sharing requires fresh consent after cancel or failed verificat
   handlers.set("event.detail-v2", async () => ({
     ok: true,
     event: {
-      ...event, body: "Synthetic body", occurredAt: event.inboxAt, tags: [],
+      ...event, body: "Synthetic body", occurredAt: event.inboxAt,
       attachments: [{ name: "sample.pdf", mime: "application/pdf", size: 1024 }],
     },
   }));
@@ -575,7 +567,6 @@ test("details require explicit confirmation before sharing with an agent and sup
       ...event,
       body: "Synthetic body",
       occurredAt: event.inboxAt,
-      tags: ["internal-tag"],
       attachments: [],
     },
   }));
@@ -588,9 +579,8 @@ test("details require explicit confirmation before sharing with an agent and sup
     navigation: { ...props.navigation!, openAgent },
   }));
 
-  // Tags and manual Mark as unread are removed from detail view.
+  // Manual Mark as unread is removed from detail view.
   const output = JSON.stringify(tree.toJSON());
-  assert.doesNotMatch(output, /internal-tag/);
   assert.doesNotMatch(output, /Mark as unread/);
 
   async function press(label: string) {
@@ -625,7 +615,6 @@ test("details forward canonicalized client locale and omit invalid host locales"
       ...event,
       body: "Synthetic body",
       occurredAt: event.inboxAt,
-      tags: [],
       attachments: [],
     },
   }));
@@ -686,7 +675,6 @@ test("failed detail lookups never acknowledge a notification and recoverable err
         ...event,
         body: "Recovered detail body",
         occurredAt: event.inboxAt,
-        tags: [],
         attachments: [],
       },
     };
@@ -729,7 +717,6 @@ test("a linked row opens notification details first and lets the user open the e
       ...linkedEvent,
       body: "Linked event body",
       occurredAt: linkedEvent.inboxAt,
-      tags: [],
       attachments: [],
     },
   }));
@@ -762,7 +749,6 @@ test("standalone detail back button returns via browser history when available a
       ...event,
       body: "Standalone detail body",
       occurredAt: event.inboxAt,
-      tags: [],
       attachments: [],
     },
   }));
@@ -831,7 +817,6 @@ test("inline attachments render images directly and render unified multi-page PD
       ...event,
       body: "Synthetic body",
       occurredAt: event.inboxAt,
-      tags: [],
       status: "opened",
       unread: false,
       attachments: [
@@ -928,7 +913,6 @@ test("inline attachments render images directly and render unified multi-page PD
       ...event,
       body: "Synthetic body",
       occurredAt: event.inboxAt,
-      tags: [],
       status: "opened",
       unread: false,
       attachments: [
@@ -972,7 +956,6 @@ test("inline attachments render images directly and render unified multi-page PD
       ...event,
       body: "Large attachment body",
       occurredAt: event.inboxAt,
-      tags: [],
       status: "opened",
       unread: false,
       attachments: [{ name: "large.png", mime: "image/png", size: fullPayload.length }],
@@ -1003,7 +986,6 @@ test("EventDetailScreen passes the full body to Markdown without caller configur
       ...event,
       body: mdBody,
       occurredAt: event.inboxAt,
-      tags: [],
       status: "opened",
       unread: false,
       attachments: [],
@@ -1037,7 +1019,6 @@ test("PDF preview containers and loading/error states follow host theme tokens w
       ...event,
       body: "PDF theme check",
       occurredAt: event.inboxAt,
-      tags: [],
       status: "opened",
       unread: false,
       attachments: [{ name: "report.pdf", mime: "application/pdf", size: 8192 }],
@@ -1345,7 +1326,7 @@ test("text previews open on demand and switch pages without interpreting markup"
   handlers.set("event.detail-v2", async () => ({
     ok: true,
     event: {
-      ...event, body: "Synthetic", occurredAt: event.inboxAt, tags: [], status: "opened", unread: false,
+      ...event, body: "Synthetic", occurredAt: event.inboxAt, status: "opened", unread: false,
       attachments: [{ name: "test.md", mime: "text/markdown", size: 9000 }],
     },
   }));
