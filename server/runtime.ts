@@ -319,7 +319,6 @@ export async function startRuntime(
             occurredAt: event.occurredAt ?? new Date().toISOString(),
             sensitive: effectiveSensitive,
             silent: event.silent,
-            tags: event.tags,
             clickBehavior: event.clickBehavior,
             conversationOptions: event.conversation,
             resolvedConversationTarget: resolvedTarget,

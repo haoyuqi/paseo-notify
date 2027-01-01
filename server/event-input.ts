@@ -5,8 +5,6 @@ import {
   promptString,
   conversationOptionId,
   conversationProvider,
-  MAX_TAGS,
-  tagString,
   type CallerDefaults,
 } from "./config.ts";
 import type { MappedWireEvent } from "./event-mapper.ts";
@@ -43,7 +41,6 @@ export const standardWireEventSchema = z.strictObject({
   occurredAt: z.iso.datetime({ offset: true }).optional(),
   sensitive: z.boolean().optional(),
   silent: z.boolean().optional(),
-  tags: z.array(tagString).max(MAX_TAGS).optional(),
   clickBehavior: z.enum(["details", "conversation"]).optional(),
   conversation: conversationOverrideSchema.optional(),
   prompt: promptString.optional(),
@@ -62,7 +59,6 @@ export const eventInputSchema = z.strictObject({
   occurredAt: z.iso.datetime({ offset: true }).optional(),
   sensitive: z.boolean().default(false),
   silent: z.boolean().default(false),
-  tags: z.array(tagString).max(MAX_TAGS).default([]),
   clickBehavior: z.enum(["details", "conversation"]).default("details"),
   conversation: conversationOverrideSchema.optional(),
   prompt: promptString.optional(),
@@ -71,22 +67,6 @@ export const eventInputSchema = z.strictObject({
 
 export type EventInput = z.output<typeof eventInputSchema>;
 export type ConversationOverrides = NonNullable<EventInput["conversation"]>;
-
-function mergeTags(defaultTags: readonly string[] | undefined, eventTags: readonly string[] | undefined): string[] {
-  const merged: string[] = [];
-  const seen = new Set<string>();
-  for (const list of [defaultTags, eventTags]) {
-    if (!list) continue;
-    for (const raw of list) {
-      const normalized = raw.trim();
-      if (!seen.has(normalized)) {
-        seen.add(normalized);
-        merged.push(normalized);
-      }
-    }
-  }
-  return merged;
-}
 
 function mergeConversationOverrides(
   defaultsConv: CallerDefaults["conversation"] | undefined,
@@ -144,7 +124,6 @@ export function applyCallerDefaults(
     ...(wire.occurredAt !== undefined ? { occurredAt: wire.occurredAt } : {}),
     sensitive: wire.sensitive ?? defaults?.sensitive ?? false,
     silent: ("silent" in wire ? wire.silent : undefined) ?? defaults?.silent ?? false,
-    tags: mergeTags(defaults?.tags, wire.tags),
     clickBehavior,
     ...(prompt !== undefined ? { prompt } : {}),
     ...(mergedConversation !== undefined ? { conversation: mergedConversation } : {}),

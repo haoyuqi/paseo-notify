@@ -11,8 +11,6 @@ const MAX_TEMPLATE_LENGTH = 4_096;
 const MAX_TEMPLATE_REFS = 32;
 const MAX_TOTAL_PATH_REFS = 128;
 const MAX_VALUE_MAP_ENTRIES = 64;
-const MAX_TAG_RULES = 16;
-const MAX_TAG_KEYS = 16;
 
 export const MAX_TITLE_LENGTH = 160;
 export const MAX_BODY_LENGTH = 32_768;
@@ -66,18 +64,6 @@ const sensitiveMappingRuleSchema = z.strictObject({
   default: z.boolean().optional(),
 });
 
-const tagPathRuleSchema = z.strictObject({
-  path: nonEmptyPathString,
-});
-
-const tagKeyValueRuleSchema = z.strictObject({
-  path: nonEmptyPathString,
-  format: z.literal("key-value"),
-  keys: z.array(z.string().min(1).max(64).regex(/^[^\u0000-\u001f\u007f]+$/u)).min(1).max(MAX_TAG_KEYS),
-});
-
-const tagMappingRuleSchema = z.union([tagPathRuleSchema, tagKeyValueRuleSchema]);
-
 export const callerMappingSchema = z.strictObject({
   title: textRuleWithTruncateSchema,
   body: textRuleWithTruncateSchema,
@@ -86,7 +72,6 @@ export const callerMappingSchema = z.strictObject({
   occurredAt: pathOnlyRuleSchema.optional(),
   severity: severityMappingRuleSchema.optional(),
   sensitive: sensitiveMappingRuleSchema.optional(),
-  tags: z.array(tagMappingRuleSchema).min(1).max(MAX_TAG_RULES).optional(),
 });
 
 export type CallerMappingConfig = z.output<typeof callerMappingSchema>;
@@ -111,10 +96,6 @@ interface CompiledValueMapRule<T> {
   readonly defaultValue?: T;
 }
 
-type CompiledTagRule =
-  | { readonly kind: "path"; readonly path: CompiledPath }
-  | { readonly kind: "key-value"; readonly path: CompiledPath; readonly keys: readonly string[] };
-
 export interface CompiledCallerMapping {
   readonly title: CompiledTextRule;
   readonly body: CompiledTextRule;
@@ -123,7 +104,6 @@ export interface CompiledCallerMapping {
   readonly occurredAt?: readonly CompiledPath[];
   readonly severity?: CompiledValueMapRule<Severity>;
   readonly sensitive?: CompiledValueMapRule<boolean>;
-  readonly tags?: readonly CompiledTagRule[];
 }
 
 export interface MappedWireEvent {
@@ -134,7 +114,6 @@ export interface MappedWireEvent {
   readonly severity?: Severity;
   readonly occurredAt?: string;
   readonly sensitive?: boolean;
-  readonly tags?: string[];
 }
 
 export class MappingCompileError extends Error {
@@ -302,27 +281,6 @@ export function compileCallerMapping(mapping: CallerMappingConfig, basePath = "m
     ? compileValueMapRule(mapping.sensitive, `${basePath}.sensitive`, budget)
     : undefined;
 
-  let tags: CompiledTagRule[] | undefined;
-  if (mapping.tags) {
-    tags = mapping.tags.map((rule, index) => {
-      const rulePath = `${basePath}.tags[${index}]`;
-      budget.refs += 1;
-      if (budget.refs > MAX_TOTAL_PATH_REFS) {
-        throw new MappingCompileError(rulePath, "Caller mapping exceeds maximum path references");
-      }
-      const path = compilePath(rule.path, rulePath);
-      if ("format" in rule) {
-        for (const key of rule.keys) {
-          if (FORBIDDEN_SEGMENTS.has(key)) {
-            throw new MappingCompileError(rulePath, "Forbidden tag key");
-          }
-        }
-        return { kind: "key-value", path, keys: [...rule.keys] };
-      }
-      return { kind: "path", path };
-    });
-  }
-
   return {
     title,
     body,
@@ -331,7 +289,6 @@ export function compileCallerMapping(mapping: CallerMappingConfig, basePath = "m
     ...(occurredAt ? { occurredAt } : {}),
     ...(severity ? { severity } : {}),
     ...(sensitive ? { sensitive } : {}),
-    ...(tags ? { tags } : {}),
   };
 }
 
@@ -491,41 +448,6 @@ function evaluateMappedBoolean(
   return value;
 }
 
-function evaluateTags(root: Record<string, unknown>, rules: readonly CompiledTagRule[]): string[] {
-  const tags: string[] = [];
-  for (const rule of rules) {
-    const value = readPath(root, rule.path);
-    if (value === undefined || value === null) continue;
-    if (rule.kind === "path") {
-      if (typeof value === "string") {
-        if (value.trim().length > 0) tags.push(value);
-      } else if (Array.isArray(value)) {
-        for (const item of value) {
-          if (typeof item !== "string") throw new MappingExecutionError("Tag array must contain strings");
-          if (item.trim().length > 0) tags.push(item);
-        }
-      } else {
-        throw new MappingExecutionError("Tag path must resolve to string or string array");
-      }
-    } else {
-      if (typeof value !== "object" || Array.isArray(value)) {
-        throw new MappingExecutionError("Key-value tag path must resolve to an object");
-      }
-      const record = value as Record<string, unknown>;
-      for (const key of rule.keys) {
-        if (!Object.hasOwn(record, key)) continue;
-        const entryValue = record[key];
-        if (entryValue === undefined || entryValue === null) continue;
-        const rendered = scalarToString(entryValue).trim();
-        if (rendered.length > 0) {
-          tags.push(`${key}=${rendered}`);
-        }
-      }
-    }
-  }
-  return tags;
-}
-
 export function applyCallerMapping(raw: unknown, compiled: CompiledCallerMapping): MappedWireEvent {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw new MappingExecutionError("Webhook payload must be a JSON object");
@@ -564,7 +486,6 @@ export function applyCallerMapping(raw: unknown, compiled: CompiledCallerMapping
 
   const severity = compiled.severity ? evaluateMappedEnum(root, compiled.severity) : undefined;
   const sensitive = compiled.sensitive ? evaluateMappedBoolean(root, compiled.sensitive) : undefined;
-  const tags = compiled.tags ? evaluateTags(root, compiled.tags) : undefined;
 
   return {
     title,
@@ -574,6 +495,5 @@ export function applyCallerMapping(raw: unknown, compiled: CompiledCallerMapping
     ...(occurredAt !== undefined ? { occurredAt } : {}),
     ...(severity !== undefined ? { severity } : {}),
     ...(sensitive !== undefined ? { sensitive } : {}),
-    ...(tags !== undefined && tags.length > 0 ? { tags } : {}),
   };
 }

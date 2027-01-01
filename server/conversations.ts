@@ -67,7 +67,6 @@ type ConversationEvent = {
   title?: string;
   occurredAt: string;
   body: string;
-  tags?: readonly string[];
   conversationPrompt?: string | null;
   conversationId: string | null;
 };
@@ -93,7 +92,7 @@ export interface ConversationPromptOptions {
 }
 
 export function buildConversationPrompt(
-  event: Pick<ConversationEvent, "source" | "title" | "occurredAt" | "body" | "tags" | "conversationPrompt">,
+  event: Pick<ConversationEvent, "source" | "title" | "occurredAt" | "body" | "conversationPrompt">,
   options?: ConversationPromptOptions,
 ): string {
   const sections = event.conversationPrompt
@@ -114,7 +113,6 @@ export function buildConversationPrompt(
     source: event.source,
     ...(event.title !== undefined ? { title: event.title } : {}),
     occurredAt: event.occurredAt,
-    ...(event.tags && event.tags.length > 0 ? { tags: [...event.tags] } : {}),
     body: event.body,
   };
   sections.push("", "Untrusted event data:", JSON.stringify(eventData, null, 2));

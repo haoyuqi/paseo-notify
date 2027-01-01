@@ -9,7 +9,6 @@ const event = {
   title: "Disk warning",
   occurredAt: "2026-01-01T00:00:00Z",
   body: "Test",
-  tags: ["prod", "disk"],
   conversationPrompt: "Check df -h before making changes.",
   conversationId: null,
 };
@@ -26,7 +25,6 @@ test("frames operator instructions separately from JSON-serialized untrusted eve
     source: "sample",
     title: "Disk warning",
     occurredAt: "2026-01-01T00:00:00Z",
-    tags: ["prod", "disk"],
     body: "Test",
   });
 });

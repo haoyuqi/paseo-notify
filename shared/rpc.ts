@@ -53,7 +53,6 @@ const eventDetailShape = {
   conversationId: z.string().nullable(),
   clickBehavior: clickBehaviorSchema,
   sensitive: z.boolean(),
-  tags: z.array(z.string()),
   attachments: z.array(attachmentSchema),
 };
 

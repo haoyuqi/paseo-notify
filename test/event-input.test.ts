@@ -13,17 +13,15 @@ const textEvent = { eventKey: "fixture-001", source: "fixture", title: "Test", b
 test("accepts a text event and defaults to opening details", () => {
   const event = eventInputSchema.parse(textEvent);
   assert.equal(event.clickBehavior, "details");
-  assert.deepEqual(event.tags, []);
   assert.deepEqual(event.attachments, []);
 });
 
-test("supports minimal standard wire JSON, caller defaults, tag dedup, and provider-aware conversation merge", () => {
-  const wire = standardWireEventSchema.parse({ title: "Backup done", body: "All clear", tags: ["db", "prod"] });
+test("supports minimal standard wire JSON, caller defaults, and provider-aware conversation merge", () => {
+  const wire = standardWireEventSchema.parse({ title: "Backup done", body: "All clear" });
   const applied = applyCallerDefaults("backup-job", {
     source: "backups",
     severity: "warning",
     sensitive: true,
-    tags: ["prod", "nightly"],
     clickBehavior: "conversation",
     conversation: { project: "ops", provider: "example/a", modeId: "review", thinkingOptionId: "high" },
   }, wire);
@@ -34,7 +32,6 @@ test("supports minimal standard wire JSON, caller defaults, tag dedup, and provi
     assert.equal(canonical.source, "backups");
     assert.equal(canonical.severity, "warning");
     assert.equal(canonical.sensitive, true);
-    assert.deepEqual(canonical.tags, ["prod", "nightly", "db"]);
     assert.equal(canonical.clickBehavior, "conversation");
     assert.deepEqual(canonical.conversation, {
       project: "ops",

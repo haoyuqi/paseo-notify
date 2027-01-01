@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { MAX_TAGS } from './config.ts';
 import type { ResolvedConversationTarget } from './conversations.ts';
 import type { ConversationOverrides } from './event-input.ts';
 
@@ -99,7 +98,6 @@ export interface NewEvent {
   occurredAt: string;
   sensitive?: boolean;
   silent?: boolean;
-  tags?: string[];
   clickBehavior?: ClickBehavior;
   attachments?: AttachmentMetadata[];
   conversationOptions?: ConversationOverrides;
@@ -125,7 +123,6 @@ export interface StoredEvent {
   conversationId: string | null;
   sensitive: boolean;
   silent: boolean;
-  tags: string[];
   clickBehavior: ClickBehavior;
   attachments: AttachmentMetadata[];
   conversationOptions: ConversationOverrides;
@@ -250,24 +247,6 @@ function normalizeSeverity(raw: unknown): EventSeverity {
     : 'info';
 }
 
-function parseStoredTags(raw: unknown): string[] {
-  if (typeof raw !== 'string') return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const tags: string[] = [];
-    for (const item of parsed) {
-      if (typeof item === 'string' && item.length > 0) {
-        tags.push(item);
-        if (tags.length >= MAX_TAGS) break;
-      }
-    }
-    return tags;
-  } catch {
-    return [];
-  }
-}
-
 type PreparedStatement = ReturnType<DatabaseSync['prepare']>;
 const MAX_CACHED_DYNAMIC_STATEMENTS = 64;
 
@@ -310,9 +289,9 @@ export class EventStore {
       this.insertEventStmt = this.database.prepare(`
         INSERT INTO events (
           id, owner_id, idempotency_key, source, title, body, severity,
-          occurred_at, status, created_at, sensitive, silent, tags, click_behavior, attachments,
+          occurred_at, status, created_at, sensitive, silent, click_behavior, attachments,
           conversation_options, resolved_conversation_target, conversation_prompt, custom_prompt, explicit_event_key
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (owner_id, idempotency_key) DO NOTHING
         RETURNING *
       `);
@@ -451,7 +430,6 @@ export class EventStore {
       now,
       input.sensitive ? 1 : 0,
       input.silent ? 1 : 0,
-      JSON.stringify(input.tags ?? []),
       input.clickBehavior ?? 'details',
       JSON.stringify(input.attachments ?? []),
       JSON.stringify(input.conversationOptions ?? {}),
@@ -747,7 +725,6 @@ export class EventStore {
       conversationId: row.conversation_id as string | null,
       sensitive: row.sensitive === 1,
       silent: row.silent === 1,
-      tags: row.tags === '[]' ? [] : parseStoredTags(row.tags),
       clickBehavior: normalizeClickBehavior(row.click_behavior),
       attachments: row.attachments === '[]' ? [] : (JSON.parse(row.attachments as string) as AttachmentMetadata[]),
       conversationOptions: row.conversation_options === '{}'

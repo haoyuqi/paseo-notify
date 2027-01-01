@@ -78,7 +78,6 @@ test("the isolated Paseo daemon serves attachments and restores delivery and Inb
     const detail = await client.invokePluginRpc("paseo-notify", "event.detail", id);
     assert.equal(detail.body, sample.body);
     assert.equal(detail.clickBehavior, "details");
-    assert.deepEqual(detail.tags, ["ci"]);
     await assert.rejects(client.invokePluginRpc("paseo-notify", "event.start-conversation", { ...id, confirmed: false }));
     assert.deepEqual(await client.invokePluginRpc("paseo-notify", "event.opened", id), { opened: true });
     const status = await call("GET", `${path}/${eventId}`);

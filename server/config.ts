@@ -29,8 +29,6 @@ export const SEVERITY_RANK: Readonly<Record<Severity, number>> = {
 
 export const MAX_CONFIG_FILE_BYTES = 64 * 1024;
 export const MAX_CALLERS = 128;
-export const MAX_TAGS = 16;
-export const MAX_TAG_LENGTH = 64;
 export const MAX_PROMPT_LENGTH = 4_096;
 
 export const callerIdPattern = /^[a-zA-Z0-9._-]{1,128}$/;
@@ -39,7 +37,6 @@ export const tokenPattern = /^pn_([A-Za-z0-9_-]{4,32})\.([A-Za-z0-9_-]{32,128})$
 export const tokenHashPattern = /^sha256:[0-9a-f]{64}$/;
 export const conversationOptionId = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/);
 export const conversationProvider = z.string().max(256).regex(/^[^/\s]+\/[^\s]+$/);
-export const tagString = z.string().trim().min(1).max(MAX_TAG_LENGTH).regex(/^[^\u0000-\u001f\u007f]+$/u);
 export const promptString = z.string().trim().min(1).max(MAX_PROMPT_LENGTH).regex(/^[^\u0000-\u0008\u000b-\u001f\u007f]+$/u);
 
 const RESERVED_CALLER_IDS = new Set([".", "..", "__proto__", "constructor", "prototype"]);
@@ -86,7 +83,6 @@ const callerDefaultsSchema = z.strictObject({
   severity: z.enum(SEVERITY_VALUES).optional(),
   sensitive: z.boolean().optional(),
   silent: z.boolean().optional(),
-  tags: z.array(tagString).max(MAX_TAGS).optional(),
   clickBehavior: z.enum(["details", "conversation"]).optional(),
   conversation: callerDefaultsConversationSchema.optional(),
   prompt: promptString.optional(),
@@ -233,7 +229,6 @@ const SAFE_NESTED_KEYS = new Set([
   "severity",
   "sensitive",
   "silent",
-  "tags",
   "clickBehavior",
   "prompt",
   "mapping",
@@ -591,13 +586,6 @@ export function parseNotifyConfig(
 
     if (defaults?.severity && SEVERITY_RANK[defaults.severity] > SEVERITY_RANK[effectiveMaxSeverity]) {
       issues.push({ code: "CONFIG_INVALID_POLICY", path: `${callerPath}.defaults.severity` });
-    }
-
-    if (defaults?.tags) {
-      const dupIndex = hasDuplicates(defaults.tags);
-      if (dupIndex !== -1) {
-        issues.push({ code: "CONFIG_INVALID_FIELD", path: `${callerPath}.defaults.tags[${dupIndex}]` });
-      }
     }
 
     if (defaults?.clickBehavior === "conversation" && !conv?.enabled) {
